@@ -667,6 +667,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 
 	// Create component handlers.
 	b.gen.commands = NewCommandHandler(b.store, b.api, b.hubClient, bot.Username, b.log)
+	b.gen.commands.onAgentCreated = b.rememberDMTarget
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
 	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.registerBaseURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
 	b.gen.registration.onLinkChange = func(telegramUserID string) {
@@ -830,6 +831,8 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 		{Command: "register", Description: "Link your Telegram account to your scion hub identity"},
 		{Command: "unregister", Description: "Remove your Telegram account link"},
 		{Command: "restart", Description: "Restart an agent: /restart <project> <agent>"},
+		{Command: "projects", Description: "List the projects you can use"},
+		{Command: "new", Description: "Create an agent: /new <project> <name> [template=<t>] <task>"},
 		{Command: "status", Description: "Show linked groups and registration status"},
 		{Command: "notifications", Description: "Manage agent notification subscriptions"},
 		{Command: "help", Description: "Show available commands"},
@@ -838,6 +841,8 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 		{Command: "setup", Description: "Link this group to a scion project"},
 		{Command: "agents", Description: "List agents in the linked project"},
 		{Command: "restart", Description: "Restart an agent: /restart <agent>"},
+		{Command: "new", Description: "Create an agent: /new <name> [template=<t>] <task>"},
+		{Command: "projects", Description: "List the projects you can use"},
 		{Command: "default", Description: "Set the default agent"},
 		{Command: "settings", Description: "Configure group settings (observer mode, notifications)"},
 		{Command: "unlink", Description: "Unlink this group from its project"},

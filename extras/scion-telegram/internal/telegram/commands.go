@@ -71,6 +71,11 @@ type CommandHandler struct {
 	cachedProjects []ProjectOption
 	projectsMu     sync.Mutex // guards cachedProjects
 
+	// onAgentCreated, when set, is called with the creator's Telegram user
+	// ID, project ID and agent slug once /new has accepted an agent, so the
+	// broker can route the user's direct messages to it.
+	onAgentCreated func(telegramUserID, projectID, agentSlug string)
+
 	// memberCache remembers successful group-membership checks for /status,
 	// keyed by "userID:chatID".
 	memberCache   map[string]memberCacheEntry
@@ -196,6 +201,12 @@ func (h *CommandHandler) HandleCommand(msg *TGMessage) bool {
 		return true
 	case "/restart":
 		h.handleRestart(msg)
+		return true
+	case "/new":
+		h.handleNew(msg)
+		return true
+	case "/projects":
+		h.handleProjects(msg)
 		return true
 	case "/unlink":
 		h.handleUnlink(msg)
@@ -488,6 +499,8 @@ func (h *CommandHandler) handleHelp(msg *TGMessage) {
 			"/agents — List agents in the linked project\n" +
 			"/restart &lt;agent&gt; — Restart an agent (keeps its work, reconnects its tools)\n" +
 			"/terminal &lt;agent&gt; — Get the web terminal URL for an agent\n" +
+			"/new &lt;name&gt; [template=&lt;t&gt;] &lt;task&gt; — Create an agent as your Scion account\n" +
+			"/projects — List the projects you can use\n" +
 			"/settings — Configure group settings\n" +
 			"/unlink — Unlink this group from its project\n" +
 			"/help — Show this help message\n\n" +
@@ -498,6 +511,8 @@ func (h *CommandHandler) handleHelp(msg *TGMessage) {
 			"/register — Link your Telegram account to your scion hub identity\n" +
 			"/unregister — Remove your Telegram account link\n" +
 			"/restart &lt;project&gt; &lt;agent&gt; — Restart an agent (keeps its work, reconnects its tools)\n" +
+			"/projects — List the projects you can use\n" +
+			"/new &lt;project&gt; &lt;name&gt; [template=&lt;t&gt;] &lt;task&gt; — Create an agent; it talks to you here\n" +
 			"/status — Show linked groups and registration status\n" +
 			"/notifications — Manage per-agent notification subscriptions\n" +
 			"/help — Show this help message\n\n" +
