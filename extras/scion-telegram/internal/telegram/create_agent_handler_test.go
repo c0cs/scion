@@ -126,3 +126,24 @@ func TestProjects_ListsLinkedUsersProjects(t *testing.T) {
 	require.Len(t, sent, 1)
 	assert.Contains(t, sent[0].Text, "alpha")
 }
+
+// local: after start_outcome_unknown the plugin follows the start itself.
+func TestWaitAgentRunning(t *testing.T) {
+	ctx := context.Background()
+	hub := newFakeHubClient()
+	hub.agents["p1"] = []AgentInfo{{ID: "a1", Slug: "lock", Phase: "running"}}
+	a, ok := waitAgentRunning(ctx, hub, "p1", "user:x", "lock", time.Millisecond)
+	require.True(t, ok)
+	assert.Equal(t, "a1", a.ID)
+
+	hub.agents["p1"] = []AgentInfo{{ID: "a1", Slug: "lock", Phase: "error"}}
+	_, ok = waitAgentRunning(ctx, hub, "p1", "user:x", "lock", time.Millisecond)
+	assert.False(t, ok, "agent in error must not count as running")
+
+	hub.agents["p1"] = []AgentInfo{{ID: "a1", Slug: "lock", Phase: "starting"}}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	_, ok = waitAgentRunning(cctx, hub, "p1", "user:x", "lock", 5*time.Millisecond)
+	assert.False(t, ok, "still starting at the deadline must give false")
+	assert.GreaterOrEqual(t, len(hub.agentCalls()), 3)
+}

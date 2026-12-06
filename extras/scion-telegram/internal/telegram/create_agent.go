@@ -229,7 +229,17 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		if errors.As(err, &he) && he.Code == "start_outcome_unknown" {
 			// The hub stopped waiting for the broker; the agent usually comes up anyway.
 			h.log.Warn("Agent start outcome unknown", "slug", slug, "project_id", projectID, "error", err)
-			h.reply(chatID, fmt.Sprintf("⏳ Agent %s in %s is still starting. You will get a message when its state changes.", slug, projectSlug))
+			h.reply(chatID, fmt.Sprintf("⏳ Agent %s in %s is still starting. You will get a message when it is running.", slug, projectSlug))
+			// local: the hub sends no notification for "running", so follow the
+			// start here and send the same "created" message once it runs.
+			wctx, wcancel := context.WithTimeout(context.Background(), startFollowTimeout)
+			defer wcancel()
+			a, ok := waitAgentRunning(wctx, h.hubClient, projectID, principal, slug, startFollowInterval)
+			if !ok {
+				h.log.Warn("Agent not running after the start follow-up", "slug", slug, "project_id", projectID)
+				return
+			}
+			h.replyCreated(chatID, mapping.TelegramUserID, projectSlug, a.Slug, a.ID)
 			return
 		}
 		if err != nil {
@@ -237,13 +247,52 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 			h.reply(chatID, "❌ "+hubErrorText(err, mapping.ScionEmail, projectSlug, "Failed to create agent "+slug+": "+err.Error()))
 			return
 		}
-		done := fmt.Sprintf("✅ Agent %s created in %s.\n%s/agents/%s",
-			agent.Slug, projectSlug, strings.TrimRight(h.hubClient.HubBaseURL(), "/"), agent.ID)
-		h.reply(chatID, done)
-		if dm, err := strconv.ParseInt(mapping.TelegramUserID, 10, 64); err == nil && dm != chatID {
-			h.reply(dm, done+"\nIt will write to you here. Reply to its messages to answer.")
-		}
+		h.replyCreated(chatID, mapping.TelegramUserID, projectSlug, agent.Slug, agent.ID)
 	}()
+}
+
+// replyCreated sends "agent created" to the chat and, when the chat is a group,
+// to the creator's direct messages.
+func (h *CommandHandler) replyCreated(chatID int64, telegramUserID, projectSlug, agentSlug, agentID string) {
+	done := fmt.Sprintf("✅ Agent %s created in %s.\n%s/agents/%s",
+		agentSlug, projectSlug, strings.TrimRight(h.hubClient.HubBaseURL(), "/"), agentID)
+	h.reply(chatID, done)
+	if dm, err := strconv.ParseInt(telegramUserID, 10, 64); err == nil && dm != chatID {
+		h.reply(dm, done+"\nIt will write to you here. Reply to its messages to answer.")
+	}
+}
+
+// Follow-up of a start the hub stopped waiting for (start_outcome_unknown).
+var (
+	startFollowTimeout  = 15 * time.Minute
+	startFollowInterval = 15 * time.Second
+)
+
+// waitAgentRunning polls the project's agents until slug is in phase "running"
+// (true) or in a final phase, or ctx ends (false). List errors are retried.
+func waitAgentRunning(ctx context.Context, hub HubClient, projectID, principal, slug string, every time.Duration) (AgentInfo, bool) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if agents, err := hub.ListAgents(ctx, projectID, principal); err == nil {
+			for _, a := range agents {
+				if a.Slug != slug {
+					continue
+				}
+				switch strings.ToLower(a.Phase) {
+				case "running":
+					return a, true
+				case "error", "stopped", "halted":
+					return a, false
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return AgentInfo{}, false
+		case <-t.C:
+		}
+	}
 }
 
 // handleProjects lists the projects the linked user can see, i.e. the
