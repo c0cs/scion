@@ -1242,28 +1242,10 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 		threadOpts = append(threadOpts, SendOption{MessageThreadID: convThreadID})
 	}
 
-	// File attachment: check msg.Attachments (scion CLI --attach flag convention)
-	// first, then fall back to telegram_attachment_path metadata key.
-	if msg != nil {
-		attachPath := ""
-		if len(msg.Attachments) > 0 {
-			attachPath = msg.Attachments[0]
-		} else if msg.Metadata != nil {
-			attachPath = msg.Metadata["telegram_attachment_path"]
-		}
-		if attachPath != "" {
-			// Translate /workspace/<file> → /home/scion/.scion/projects/<projectSlug>/<file>
-			// Agent containers mount the hub's project directory as /workspace.
-			resolved, err := b.resolveAttachmentPath(ctx, store, attachPath, projectID)
-			if err != nil {
-				// Never open the unresolved path on this host; deliver the
-				// message text without the attachment.
-				b.log.Error("Skipping attachment that could not be resolved",
-					"attach_path", attachPath, "project_id", projectID, "error", err)
-			} else {
-				return b.publishAttachment(ctx, api, chatIDs, msg, agentSlug, resolved, threadOpts...)
-			}
-		}
+	// Local policy: outbound attachments are never sent. The plugin would read a file of the Hub host and send it to
+	// Telegram past the Hub's own guards, which see only the path in the message body. The message text is still delivered.
+	if msg != nil && (len(msg.Attachments) > 0 || (msg.Metadata != nil && msg.Metadata["telegram_attachment_path"] != "")) {
+		b.log.Warn("Outbound attachment dropped (attachments disabled by local policy)", "project_id", projectID, "agent", agentSlug)
 	}
 
 	// Resolve recipient's Telegram @username for the message header.
