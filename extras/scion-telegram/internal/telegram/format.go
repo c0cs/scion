@@ -80,7 +80,7 @@ func FormatMessage(msg *messages.StructuredMessage) string {
 
 // maxTaskSummaryLength is the maximum length for the task summary line
 // in a state-change card before truncation.
-const maxTaskSummaryLength = 200
+const maxTaskSummaryLength = 10000 // local: full status sentence with link; the 4096-char card budget still caps it
 
 // htmlCardOverhead is a generous estimate of the byte overhead from HTML
 // tags, emoji, fixed labels, project line, and timestamp in status cards.

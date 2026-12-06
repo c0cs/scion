@@ -312,7 +312,7 @@ func TestFormatStateChangeCard_EmptySlugFallsBackToSender(t *testing.T) {
 }
 
 func TestFormatStateChangeCard_LongSummaryTruncated(t *testing.T) {
-	longMsg := strings.Repeat("a", 300)
+	longMsg := strings.Repeat("a", 6000) // above the Telegram card budget, not only the old 200-byte cap
 	msg := &messages.StructuredMessage{
 		Version:   messages.Version,
 		Timestamp: "2026-05-13T09:00:00Z",
