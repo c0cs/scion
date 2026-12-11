@@ -104,6 +104,8 @@ type TelegramBrokerV2 struct {
 
 	agentCacheTTL  time.Duration
 	projectSlugMap map[string]string // injected by hub: projectID → slug
+	// forgejo is the local Forgejo file-link feature; nil when off.
+	forgejo *forgejoConfig
 	// notifyFilter limits, per project, the notification statuses sent to
 	// Telegram (project_notify_statuses). Nil sends every status.
 	notifyFilter projectNotifyFilter
@@ -315,6 +317,7 @@ func NewV2(log *slog.Logger) *TelegramBrokerV2 {
 		log = slog.Default()
 	}
 	return &TelegramBrokerV2{
+		forgejo:       loadForgejoConfig(log),
 		subs:          make(map[string]bool),
 		sentIDs:       make(map[string]time.Time),
 		log:           log,
@@ -1339,6 +1342,13 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 			b.log.Error("Failed to send Telegram message",
 				"chat_id", chatID, "error", err)
 			errs = append(errs, err)
+		}
+	}
+	// Local feature: Forgejo commit-file links of the agent's project go out as documents after the text.
+	if b.forgejo != nil && msg != nil && strings.HasPrefix(msg.Sender, "agent:") {
+		slug := b.resolveProjectSlug(ctx, store, projectID)
+		if docs := b.collectForgejoDocs(ctx, b.forgejo, msg.Msg, projectID, slug); len(docs) > 0 {
+			b.sendForgejoDocs(ctx, api, chatIDs, docs, threadOpts)
 		}
 	}
 	return errors.Join(errs...)
