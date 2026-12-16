@@ -51,6 +51,9 @@ type CreateAgentRequest struct {
 	Profile string `json:"profile,omitempty"`
 	// Notify subscribes the creator to the agent's state changes.
 	Notify bool `json:"notify,omitempty"`
+	// AgentRole is the Hub role of the agent (none, readonly, baseline, full);
+	// empty keeps the Hub's default.
+	AgentRole string `json:"agentRole,omitempty"`
 }
 
 // CreatedAgent is the part of the hub's create response the bot reports.
@@ -193,6 +196,8 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		template = defTemplate
 	}
 
+	agentRole := templateRole(os.Getenv(templateRolesEnv), template)
+
 	slug := api.Slugify(name)
 	if slug == "" {
 		h.reply(chatID, fmt.Sprintf("%q is not a valid agent name. Use at least one letter or number.", name))
@@ -224,7 +229,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		if err := rememberDMConversation(cctx, h.store, mapping.TelegramUserID, projectID, slug); err != nil {
 			h.log.Warn("Failed to save DM conversation context", "error", err)
 		}
-		agent, err := creator.CreateAgent(cctx, projectID, CreateAgentRequest{Name: slug, Template: template, Task: task, Profile: profile, Notify: true}, principal)
+		agent, err := creator.CreateAgent(cctx, projectID, CreateAgentRequest{Name: slug, Template: template, Task: task, Profile: profile, Notify: true, AgentRole: agentRole}, principal)
 		var he *HubError
 		if errors.As(err, &he) && he.Code == "start_outcome_unknown" {
 			// The hub stopped waiting for the broker; the agent usually comes up anyway.
@@ -347,4 +352,31 @@ func projectDefaults(spec, project string) (template, profile string) {
 		return strings.TrimSpace(t), strings.TrimSpace(p)
 	}
 	return "", ""
+}
+
+// templateRolesEnv names the optional environment variable that sets the Hub
+// agent role requested for agents created from a template:
+// "template=role,template2=role2". Roles: none, readonly, baseline, full.
+// Template names are matched case-sensitively. A template not listed keeps
+// the Hub's default role.
+const templateRolesEnv = "SCION_TELEGRAM_TEMPLATE_ROLES"
+
+// templateRole parses a templateRolesEnv value and returns the role of one
+// template, or "" when it is not listed. Malformed entries and unknown roles
+// are ignored.
+func templateRole(spec, template string) string {
+	if template == "" {
+		return ""
+	}
+	for _, item := range strings.Split(spec, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(item), "=")
+		if !ok || strings.TrimSpace(k) != template {
+			continue
+		}
+		switch role := strings.TrimSpace(v); role {
+		case "none", "readonly", "baseline", "full":
+			return role
+		}
+	}
+	return ""
 }

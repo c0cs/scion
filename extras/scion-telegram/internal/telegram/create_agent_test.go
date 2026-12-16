@@ -51,3 +51,26 @@ func TestProjectDefaults(t *testing.T) {
 		t.Fatalf("empty spec: got %q %q", tpl, prof)
 	}
 }
+
+func TestTemplateRole(t *testing.T) {
+	spec := " ecm-lead-hub = full , ecm-lead-codex-hub=full,bad,x=superuser,ro=readonly,=full,Case=none"
+	cases := map[string]string{
+		"ecm-lead-hub":       "full",
+		"ecm-lead-codex-hub": "full",
+		"ro":                 "readonly",
+		"Case":               "none",
+		"case":               "",
+		"x":                  "",
+		"bad":                "",
+		"other":              "",
+		"":                   "",
+	}
+	for tpl, want := range cases {
+		if got := templateRole(spec, tpl); got != want {
+			t.Errorf("templateRole(%q) = %q, want %q", tpl, got, want)
+		}
+	}
+	if got := templateRole("", "ecm-lead-hub"); got != "" {
+		t.Errorf("empty spec = %q", got)
+	}
+}

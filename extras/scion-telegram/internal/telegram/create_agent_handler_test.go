@@ -16,6 +16,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -146,4 +147,24 @@ func TestWaitAgentRunning(t *testing.T) {
 	_, ok = waitAgentRunning(cctx, hub, "p1", "user:x", "lock", 5*time.Millisecond)
 	assert.False(t, ok, "still starting at the deadline must give false")
 	assert.GreaterOrEqual(t, len(hub.agentCalls()), 3)
+}
+
+func TestNew_TemplateRoleFromEnv(t *testing.T) {
+	t.Setenv(newAgentDefaultsEnv, "alpha=lead:gpu")
+	t.Setenv(templateRolesEnv, "lead=full")
+	h, _, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	c := waitCreation(t, hub)
+	assert.Equal(t, "lead", c.req.Template)
+	assert.Equal(t, "full", c.req.AgentRole)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug2 template=other do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	c = waitCreation(t, hub)
+	assert.Equal(t, "other", c.req.Template)
+	assert.Equal(t, "", c.req.AgentRole)
+
+	b, err := json.Marshal(c.req)
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "agentRole")
 }
