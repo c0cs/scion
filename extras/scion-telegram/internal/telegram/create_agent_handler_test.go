@@ -168,3 +168,19 @@ func TestNew_TemplateRoleFromEnv(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(b), "agentRole")
 }
+
+func TestNew_TemplateProfileFromEnv(t *testing.T) {
+	t.Setenv(newAgentDefaultsEnv, "alpha=lead:gpu")
+	t.Setenv(templateProfilesEnv, "lead=oscript-lead")
+	h, _, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	c := waitCreation(t, hub)
+	assert.Equal(t, "lead", c.req.Template)
+	assert.Equal(t, "oscript-lead", c.req.Profile)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug2 template=other do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	c = waitCreation(t, hub)
+	assert.Equal(t, "other", c.req.Template)
+	assert.Equal(t, "gpu", c.req.Profile)
+}

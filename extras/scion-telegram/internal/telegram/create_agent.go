@@ -197,6 +197,9 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 	}
 
 	agentRole := templateRole(os.Getenv(templateRolesEnv), template)
+	if p := templateProfile(os.Getenv(templateProfilesEnv), template); p != "" {
+		profile = p
+	}
 
 	slug := api.Slugify(name)
 	if slug == "" {
@@ -379,4 +382,45 @@ func templateRole(spec, template string) string {
 		}
 	}
 	return ""
+}
+
+// templateProfilesEnv names the optional environment variable that sets the
+// runtime broker profile requested for agents created from a template:
+// "template=profile,template2=profile2". Profile names match
+// [A-Za-z0-9._-]+. A listed template's profile replaces the project default
+// profile; a template not listed keeps it. Template names are matched
+// case-sensitively.
+const templateProfilesEnv = "SCION_TELEGRAM_TEMPLATE_PROFILES"
+
+// templateProfile parses a templateProfilesEnv value and returns the profile
+// of one template, or "" when it is not listed. Malformed entries and invalid
+// profile names are ignored.
+func templateProfile(spec, template string) string {
+	if template == "" {
+		return ""
+	}
+	for _, item := range strings.Split(spec, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(item), "=")
+		if !ok || strings.TrimSpace(k) != template {
+			continue
+		}
+		if p := strings.TrimSpace(v); validProfileName(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+func validProfileName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }

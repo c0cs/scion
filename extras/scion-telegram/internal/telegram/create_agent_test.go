@@ -74,3 +74,26 @@ func TestTemplateRole(t *testing.T) {
 		t.Errorf("empty spec = %q", got)
 	}
 }
+
+func TestTemplateProfile(t *testing.T) {
+	spec := " ecm-lead-hub = oscript-lead , w=oscript-worker,bad,x=bad name,y=a/b,=p,Case=P.1_x"
+	cases := map[string]string{
+		"ecm-lead-hub": "oscript-lead",
+		"w":            "oscript-worker",
+		"Case":         "P.1_x",
+		"case":         "",
+		"x":            "",
+		"y":            "",
+		"bad":          "",
+		"other":        "",
+		"":             "",
+	}
+	for tpl, want := range cases {
+		if got := templateProfile(spec, tpl); got != want {
+			t.Errorf("templateProfile(%q) = %q, want %q", tpl, got, want)
+		}
+	}
+	if got := templateProfile("", "ecm-lead-hub"); got != "" {
+		t.Errorf("empty spec = %q", got)
+	}
+}
