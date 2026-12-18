@@ -37,8 +37,9 @@ type leadTplEntry struct {
 // notifyOtherBot reports whether msg is a state-change or input-needed
 // notification that belongs to the other bot of a main/lead pair: the lead
 // bot delivers only agents created from the project's lead template, the
-// main bot skips them. Other modes, other message types and projects without
-// a lead template are never filtered. When the agent's template cannot be
+// main bot skips them. In lead mode a project without a lead template is
+// skipped entirely; in main mode it is delivered. Other modes and other
+// message types are never filtered. When the agent's template cannot be
 // determined the main bot delivers (fail open) and the lead bot skips
 // (fail closed).
 func (b *TelegramBrokerV2) notifyOtherBot(ctx context.Context, store Store, hub HubClient, msg *messages.StructuredMessage, projectID, agentSlug string) bool {
@@ -57,6 +58,13 @@ func (b *TelegramBrokerV2) notifyOtherBot(ctx context.Context, store Store, hub 
 		leadTpl, _, ok = leadTemplateFor(b.leadTemplates, projectID)
 	}
 	if !ok {
+		// No lead template: the lead bot shows only its own leads, the main
+		// bot delivers as before.
+		if b.mode == modeLead {
+			b.log.Info("Notification not sent by this bot: project has no lead template",
+				"mode", b.mode, "project_id", projectID, "agent", agentSlug, "type", msg.Type)
+			return true
+		}
 		return false
 	}
 

@@ -64,3 +64,22 @@ func TestV2_Publish_LeadMainNotificationSplit(t *testing.T) {
 		})
 	}
 }
+
+func TestV2_Publish_LeadMainNotificationSplit_NoLeadTemplate(t *testing.T) {
+	cases := map[string]int{modeLead: 0, modeMain: 1, "": 1}
+	for mode, want := range cases {
+		t.Run("mode="+mode, func(t *testing.T) {
+			b, tgSrv, hub, principal := newDMScopeBroker(t)
+			b.mode, b.leadTemplates = mode, "oscript=ecm-lead-codex-hub:oscript-lead"
+			b.projectSlugMap = map[string]string{"proj-2": "assistant"}
+			hub.userProjects = map[string][]ProjectOption{principal: {{ID: "proj-2", Slug: "assistant"}}}
+			hub.agents["proj-2"] = []AgentInfo{{Slug: "pomoshnik", Template: "assistant-tpl"}}
+			ctx := context.Background()
+			to := "user:alice@example.com"
+			topic := "scion.project.proj-2.agent.pomoshnik.messages"
+			require.NoError(t, b.Publish(ctx, topic, stateChangeFor(to)))
+			require.NoError(t, b.Publish(ctx, topic, inputNeededFor(to)))
+			assert.Len(t, tgSrv.getSentMessages(), 2*want)
+		})
+	}
+}
