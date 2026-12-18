@@ -18,7 +18,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -81,5 +83,83 @@ func TestV2_Publish_LeadMainNotificationSplit_NoLeadTemplate(t *testing.T) {
 			require.NoError(t, b.Publish(ctx, topic, inputNeededFor(to)))
 			assert.Len(t, tgSrv.getSentMessages(), 2*want)
 		})
+	}
+}
+
+func leadSplitBroker(t *testing.T, mode string) (*TelegramBrokerV2, *fakeTGServerV2, *fakeHubClient, string) {
+	b, tgSrv, hub, principal := newDMScopeBroker(t)
+	b.mode, b.leadTemplates = mode, "oscript=ecm-lead-codex-hub:oscript-lead"
+	b.projectSlugMap = map[string]string{"proj-1": "oscript"}
+	hub.userProjects = map[string][]ProjectOption{principal: {{ID: "proj-1", Slug: "oscript"}}}
+	return b, tgSrv, hub, principal
+}
+
+func TestV2_LeadMainSplit_MissRefreshesAgentList(t *testing.T) {
+	for mode, want := range map[string]int{modeLead: 1, modeMain: 0} {
+		t.Run(mode, func(t *testing.T) {
+			b, tgSrv, hub, _ := leadSplitBroker(t, mode)
+			hub.agents["proj-1"] = []AgentInfo{{Slug: "other", Template: "worker"}}
+			ctx := context.Background()
+			to := "user:alice@example.com"
+			topic := "scion.project.proj-1.agent.newlead.messages"
+
+			// Slug unknown: cached list is fetched, miss within 3s does not refetch.
+			require.NoError(t, b.Publish(ctx, topic, stateChangeFor(to)))
+			require.NoError(t, b.Publish(ctx, topic, inputNeededFor(to)))
+			assert.Len(t, hub.agentCalls(), 1)
+
+			// The agent appears; after the miss window the list is refreshed.
+			hub.agents["proj-1"] = append(hub.agents["proj-1"], AgentInfo{Slug: "newlead", Template: "ecm-lead-codex-hub"})
+			b.leadTplMu.Lock()
+			for k, e := range b.leadTplCache {
+				e.at = e.at.Add(-leadTplMissTTL - time.Second)
+				b.leadTplCache[k] = e
+			}
+			b.leadTplMu.Unlock()
+			before := len(tgSrv.getSentMessages())
+			require.NoError(t, b.Publish(ctx, topic, stateChangeFor(to)))
+			assert.Len(t, hub.agentCalls(), 2)
+			assert.Len(t, tgSrv.getSentMessages(), before+want)
+		})
+	}
+}
+
+func TestV2_LeadMainSplit_Principal(t *testing.T) {
+	t.Run("falls back to RecipientID", func(t *testing.T) {
+		b, _, hub, principal := leadSplitBroker(t, modeMain)
+		hub.agents["proj-1"] = []AgentInfo{{Slug: "coder", Template: "worker"}}
+		m := stateChangeFor("user:Alice Display")
+		m.RecipientID = "scion-uid-1"
+		mapping, err := b.store.GetUserMappingByEmail(context.Background(), "alice@example.com")
+		require.NoError(t, err)
+		mapping.ScionUserID = "scion-uid-1"
+		require.NoError(t, b.store.SaveUserMapping(context.Background(), mapping))
+
+		b.notifyOtherBot(context.Background(), b.store, hub, m, "proj-1", "coder")
+		calls := hub.agentCalls()
+		require.Len(t, calls, 1)
+		assert.Equal(t, principal, calls[0].OnBehalfOf)
+	})
+	for mode, skip := range map[string]bool{modeMain: false, modeLead: true} {
+		t.Run("no principal, no hub call, "+mode, func(t *testing.T) {
+			b, _, hub, _ := leadSplitBroker(t, mode)
+			m := stateChangeFor("user:nobody@example.com")
+			got := b.notifyOtherBot(context.Background(), b.store, hub, m, "proj-1", "coder")
+			assert.Equal(t, skip, got)
+			assert.Empty(t, hub.agentCalls())
+		})
+	}
+}
+
+func TestV2_LeadMainSplit_OtherTypesUnfiltered(t *testing.T) {
+	for _, mode := range []string{modeMain, modeLead} {
+		for _, typ := range []string{messages.TypeChat, messages.TypeSystem, messages.TypeMention, messages.TypeInstruction} {
+			b, _, hub, _ := leadSplitBroker(t, mode)
+			hub.agents["proj-1"] = []AgentInfo{{Slug: "coder", Template: "ecm-lead-codex-hub"}}
+			m := stateChangeFor("user:alice@example.com")
+			m.Type = typ
+			assert.False(t, b.notifyOtherBot(context.Background(), b.store, hub, m, "proj-1", "coder"), "%s/%s", mode, typ)
+			assert.Empty(t, hub.agentCalls())
+		}
 	}
 }

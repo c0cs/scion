@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	leadTplTTL    = 30 * time.Second
-	leadTplErrTTL = 5 * time.Second
+	leadTplTTL     = 30 * time.Second
+	leadTplErrTTL  = 5 * time.Second
+	leadTplMissTTL = 3 * time.Second
 )
 
 // leadTplEntry is a project's agent templates by slug, or the lookup failure.
@@ -68,7 +69,7 @@ func (b *TelegramBrokerV2) notifyOtherBot(ctx context.Context, store Store, hub 
 		return false
 	}
 
-	tpl, known := b.agentTemplate(ctx, store, hub, msg.Recipient, projectID, agentSlug)
+	tpl, known := b.agentTemplate(ctx, store, hub, msg, projectID, agentSlug)
 	isLead := known && tpl == leadTpl
 	skip := isLead // main: unknown template fails open
 	if b.mode == modeLead {
@@ -82,33 +83,46 @@ func (b *TelegramBrokerV2) notifyOtherBot(ctx context.Context, store Store, hub 
 }
 
 // agentTemplate returns the template of a project's agent, caching the
-// project's agent list briefly. known is false when it cannot be determined.
-func (b *TelegramBrokerV2) agentTemplate(ctx context.Context, store Store, hub HubClient, recipient, projectID, slug string) (string, bool) {
+// project's agent list per (project, principal). A slug missing from a cached
+// list triggers one refresh, at most every leadTplMissTTL. known is false
+// when the template cannot be determined, including when no principal is
+// available (ListAgents is then not called).
+func (b *TelegramBrokerV2) agentTemplate(ctx context.Context, store Store, hub HubClient, msg *messages.StructuredMessage, projectID, slug string) (string, bool) {
+	principal := b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)
+	if principal == "" {
+		return "", false
+	}
+	key := projectID + "\x00" + principal
 	b.leadTplMu.Lock()
-	e, ok := b.leadTplCache[projectID]
+	e, ok := b.leadTplCache[key]
 	b.leadTplMu.Unlock()
-	ttl := leadTplTTL
-	if e.failed {
-		ttl = leadTplErrTTL
+	if ok {
+		age := time.Since(e.at)
+		switch {
+		case e.failed && age < leadTplErrTTL:
+			return "", false
+		case !e.failed && age < leadTplTTL:
+			if tpl, found := e.templates[slug]; found || age < leadTplMissTTL {
+				return tpl, found
+			}
+		}
 	}
-	if !ok || time.Since(e.at) >= ttl {
-		e = b.fetchLeadTemplates(ctx, store, hub, recipient, projectID)
-	}
+	e = b.fetchLeadTemplates(ctx, hub, key, projectID, principal)
 	if e.failed {
 		return "", false
 	}
-	tpl, known := e.templates[slug]
-	return tpl, known
+	tpl, found := e.templates[slug]
+	return tpl, found
 }
 
-func (b *TelegramBrokerV2) fetchLeadTemplates(ctx context.Context, store Store, hub HubClient, recipient, projectID string) leadTplEntry {
+func (b *TelegramBrokerV2) fetchLeadTemplates(ctx context.Context, hub HubClient, key, projectID, principal string) leadTplEntry {
 	e := leadTplEntry{at: time.Now()}
 	var err error
 	if hub == nil {
 		e.failed = true
 	} else {
 		var agents []AgentInfo
-		agents, err = hub.ListAgents(ctx, projectID, b.recipientPrincipal(ctx, store, recipient))
+		agents, err = hub.ListAgents(ctx, projectID, principal)
 		if err != nil {
 			e.failed = true
 		} else {
@@ -125,11 +139,11 @@ func (b *TelegramBrokerV2) fetchLeadTemplates(ctx context.Context, store Store, 
 		b.leadTplCache = map[string]leadTplEntry{}
 		b.leadTplWarn = map[string]bool{}
 	}
-	b.leadTplCache[projectID] = e
+	b.leadTplCache[key] = e
 	if !e.failed {
-		delete(b.leadTplWarn, projectID)
-	} else if !b.leadTplWarn[projectID] {
-		b.leadTplWarn[projectID] = true // log once per outage
+		delete(b.leadTplWarn, key)
+	} else if !b.leadTplWarn[key] {
+		b.leadTplWarn[key] = true // log once per outage
 		b.log.Warn("Cannot determine agent template for the lead/main notification split",
 			"mode", b.mode, "project_id", projectID, "error", err)
 	}
@@ -138,7 +152,7 @@ func (b *TelegramBrokerV2) fetchLeadTemplates(ctx context.Context, store Store, 
 
 // recipientPrincipal returns the "user:<email>" principal of a linked
 // "user:<id or email>" recipient, or "" when there is none.
-func (b *TelegramBrokerV2) recipientPrincipal(ctx context.Context, store Store, recipient string) string {
+func (b *TelegramBrokerV2) recipientPrincipal(ctx context.Context, store Store, recipient, recipientID string) string {
 	val := strings.TrimPrefix(recipient, "user:")
 	if store == nil || val == recipient || val == "" {
 		return ""
@@ -151,6 +165,10 @@ func (b *TelegramBrokerV2) recipientPrincipal(ctx context.Context, store Store, 
 		if m == nil {
 			m, _ = store.GetUserMappingByEmail(ctx, val)
 		}
+	}
+	if m == nil && recipientID != "" {
+		// The Hub may rewrite the recipient to a display name.
+		m, _ = store.GetUserMappingByScionUserID(ctx, recipientID)
 	}
 	return linkedUserPrincipal(m)
 }
