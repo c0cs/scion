@@ -330,6 +330,7 @@ func (h *CommandHandler) handleDefault(msg *TGMessage) {
 		h.reply(chatID, hubErrorText(err, mapping.ScionEmail, link.ProjectSlug, "Failed to fetch agents. Please try again later."))
 		return
 	}
+	agents = filterAgentsByTemplate(agents, groupTemplateOf(link.ProjectSlug, link.ProjectID)) // group template: only its agents
 
 	if len(agents) == 0 {
 		h.reply(chatID, "No agents found for this project.")
@@ -393,6 +394,7 @@ func (h *CommandHandler) handleTerminal(msg *TGMessage) {
 		h.reply(chatID, hubErrorText(err, mapping.ScionEmail, link.ProjectSlug, "Failed to fetch agents. Please try again later."))
 		return
 	}
+	agents = filterAgentsByTemplate(agents, groupTemplateOf(link.ProjectSlug, link.ProjectID)) // group template: only its agents
 
 	for _, agent := range agents {
 		if strings.EqualFold(agent.Slug, agentName) {
@@ -443,6 +445,7 @@ func (h *CommandHandler) handleAgents(msg *TGMessage) {
 		h.reply(chatID, hubErrorText(err, mapping.ScionEmail, link.ProjectSlug, "Failed to fetch agents. Please try again later."))
 		return
 	}
+	agents = filterAgentsByTemplate(agents, groupTemplateOf(link.ProjectSlug, link.ProjectID)) // group template: only its agents
 
 	if len(agents) == 0 {
 		h.reply(chatID, "No agents found for this project.")
