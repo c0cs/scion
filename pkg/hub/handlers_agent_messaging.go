@@ -888,6 +888,24 @@ func (s *Server) resolveOutboundRouting(
 				// misrouting (live bug: native DM routed to discord because
 				// affinity said "discord" for an unrelated context).
 
+				// Reply affinity for the agent's OWN native direct conversation with
+				// a user (dm: key naming exactly this agent and one user): a reply
+				// via conv:<dm uuid> follows the channel the user last spoke from,
+				// like an untagged reply. Other conversations keep surface routing.
+				if channel == "" && convResult.Surface == "native" && wcsAffinity != nil && s.GetMessageBrokerProxy() != nil {
+					if dmUserID := directAgentUserPeer(convResult.ExternalRef, agent.ID); dmUserID != "" {
+						if lastCh, err := wcsAffinity.GetLastChannel(ctx, dmUserID, agent.ProjectID, agent.ID); err != nil {
+							s.messageLog.Error("Failed to look up reply affinity",
+								"recipient_id", dmUserID, "agent_id", agent.ID, "error", err)
+						} else if lastCh != "" {
+							if !s.validateChannelRegistered(w, lastCh) {
+								return nil, fmt.Errorf("channel validation failed")
+							}
+							channel = lastCh
+						}
+					}
+				}
+
 				// Fall back to surface → channel mapping.
 				if channel == "" {
 					derivedCh, derivErr := messaging.SurfaceToChannel(convResult.Surface)
@@ -5418,4 +5436,20 @@ func (s *Server) logAgentMessageRefused(ctx context.Context, status int, targetI
 		)
 	}
 	s.recordLog().Warn("agent message request refused", attrs...)
+}
+
+// directAgentUserPeer returns the user ID of a dm: key that names exactly
+// agentID and one user, or "" for any other key.
+func directAgentUserPeer(externalRef, agentID string) string {
+	kindA, idA, kindB, idB, err := messages.ParseDMKey(externalRef)
+	if err != nil {
+		return ""
+	}
+	switch {
+	case kindA == "agent" && idA == agentID && kindB == "user":
+		return idB
+	case kindB == "agent" && idB == agentID && kindA == "user":
+		return idA
+	}
+	return ""
 }
