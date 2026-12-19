@@ -198,6 +198,10 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 			h.reply(chatID, leadNewUsage)
 			return
 		}
+		if groupTemplateFor(os.Getenv(groupTemplatesEnv), projectSlug, projectID) != "" && isGroupChat(chatID) {
+			h.reply(chatID, groupTemplateHint)
+			return
+		}
 		var ok bool
 		template, profile, ok = leadTemplateFor(leadSpec, projectSlug)
 		if !ok {
@@ -215,6 +219,11 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		defTemplate, profile = projectDefaults(os.Getenv(newAgentDefaultsEnv), projectSlug)
 		if template == "" {
 			template = defTemplate
+		}
+		// A group of a project with a group template creates only that
+		// template, whatever the user asked for.
+		if gt := groupTemplateFor(os.Getenv(groupTemplatesEnv), projectSlug, projectID); gt != "" && isGroupChat(chatID) {
+			template = gt
 		}
 		if mode == modeMain && isLeadTemplate(leadSpec, template) {
 			h.reply(chatID, "Lead agents start in the lead bot.")

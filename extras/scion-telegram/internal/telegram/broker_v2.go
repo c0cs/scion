@@ -2608,6 +2608,25 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 		return
 	}
 
+	// A project with a group template (SCION_TELEGRAM_GROUP_TEMPLATES): the
+	// message goes only to agents of that template, whichever route found
+	// them (mention, reply, default agent). Never to a personal agent.
+	if allowed, refused, unknown := b.filterGroupTargets(ctx, g.hubClient, link.ProjectID, link.ProjectSlug, senderLookup.principal, targets); len(allowed) < len(targets) {
+		b.log.Info("Group message not delivered to agents of another template",
+			"chat_id", chatID, "project_id", link.ProjectID, "refused", refused, "unknown", unknown, "delivered", len(allowed))
+		if len(allowed) == 0 {
+			text := groupTemplateHint
+			if unknown && refused == 0 {
+				text = groupTemplateUnknownText
+			}
+			if !b.shouldSuppressError(chatID, int(tgMsg.MessageThreadID), "group_template") {
+				api.SendMessageWithKeyboard(ctx, chatID, text, "", nil, tgMsg.MessageID) //nolint:errcheck
+			}
+			return
+		}
+		targets = allowed
+	}
+
 	// Sender identity. senderID stays the raw Telegram numeric ID since it
 	// keys ConversationContext.TelegramUserID below; hubSenderID carries
 	// the resolved Hub user UUID for the outbound
