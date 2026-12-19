@@ -1094,7 +1094,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 		if store != nil && projectID != "" {
 			links, _ := store.GetGroupLinksForProject(ctx, projectID)
 			for _, link := range links {
-				if link.Active && link.NotifyInGroup {
+				if link.Active && link.NotifyInGroup && b.groupAgentAllowed(ctx, store, hubClient, link, agentSlug, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)) {
 					text := FormatSystemCard(msg)
 					if text != "" {
 						if sq != nil {
@@ -1122,7 +1122,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 		if store != nil && projectID != "" {
 			links, _ := store.GetGroupLinksForProject(ctx, projectID)
 			for _, link := range links {
-				if link.Active && link.NotifyInGroup {
+				if link.Active && link.NotifyInGroup && b.groupAgentAllowed(ctx, store, hubClient, link, agentSlug, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)) {
 					text := FormatStateChangeCard(msg, agentSlug)
 					if text != "" {
 						if sq != nil {
@@ -1150,7 +1150,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 		if store != nil && projectID != "" {
 			links, _ := store.GetGroupLinksForProject(ctx, projectID)
 			for _, link := range links {
-				if link.Active && link.NotifyInGroup {
+				if link.Active && link.NotifyInGroup && b.groupAgentAllowed(ctx, store, hubClient, link, agentSlug, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)) {
 					if err := b.publishInputNeeded(ctx, api, sq, store, []int64{link.ChatID}, msg, agentSlug, projectID); err != nil {
 						b.log.Warn("Failed to send input-needed group notification",
 							"chat_id", link.ChatID, "error", err)
@@ -1233,6 +1233,11 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 				chatIDs = append(chatIDs, link.ChatID)
 			}
 		}
+	}
+
+	// Groups of a project with a group template get only that template's agents.
+	if msg != nil {
+		chatIDs = b.filterGroupChats(ctx, store, hubClient, chatIDs, agentSlug, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID))
 	}
 
 	if len(chatIDs) == 0 {
@@ -2719,6 +2724,20 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 		}
 	}
 
+	// Last check before delivery (group template): the primary targets, the
+	// body-mentioned agents and so the attachment recipients are only agents
+	// of the group template, however the default restore or the mention
+	// classification found them.
+	if r, c, dropped := b.restrictGroupRecipients(ctx, g.hubClient, link.ProjectID, link.ProjectSlug, senderLookup.principal, targets, classified); dropped {
+		targets, classified = r, c
+		if len(targets) == 0 && len(classified.BodyMentions) == 0 {
+			if !b.shouldSuppressError(chatID, int(tgMsg.MessageThreadID), "group_template") {
+				api.SendMessageWithKeyboard(ctx, chatID, groupTemplateHint, "", nil, tgMsg.MessageID) //nolint:errcheck
+			}
+			return
+		}
+	}
+
 	cleanText := stripMentions(resolvedText, botUsername, stripSlugs)
 	cleanText = strings.TrimSpace(cleanText)
 
@@ -3080,6 +3099,26 @@ func (b *TelegramBrokerV2) handleCallbackQuery(ctx context.Context, g *configGen
 
 	if resp == nil {
 		return
+	}
+
+	// An answer from a group of a project with a group template is delivered
+	// only to an agent of that template.
+	if isGroupChat(resp.ChatID) {
+		link, lerr := g.store.GetGroupLink(ctx, resp.ChatID)
+		if lerr != nil {
+			b.log.Warn("Cannot check the group template for a callback", "chat_id", resp.ChatID, "error", lerr)
+			return
+		}
+		principal := ""
+		if cb.From != nil {
+			if m, merr := g.store.GetUserMapping(ctx, strconv.FormatInt(cb.From.ID, 10)); merr == nil {
+				principal = linkedUserPrincipal(m)
+			}
+		}
+		if link != nil && !b.groupAgentAllowed(ctx, g.store, g.hubClient, link, resp.AgentSlug, principal) {
+			b.log.Info("Callback answer not delivered to an agent of another template", "chat_id", resp.ChatID, "agent", resp.AgentSlug)
+			return
+		}
 	}
 
 	// Deliver the ask-user response to the hub.
