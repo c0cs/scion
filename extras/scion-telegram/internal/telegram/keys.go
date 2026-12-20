@@ -30,11 +30,14 @@ import (
 // Plugin config keys of the /key command (subscription connect via the
 // door key broker).
 const (
+	envKeysURL       = "XECM_TG_KEYS_URL"
+	envKeysTokenFile = "XECM_TG_KEYS_TOKEN_FILE"
 	configKeyKeysURL       = "keys_url"
 	configKeyKeysTokenFile = "keys_token_file"
 )
 
 const (
+	keyMaxExpiresIn  = 1800
 	keyTokenWait     = 10 * time.Minute
 	keyPollInterval  = 10 * time.Second
 	keyUnavailable   = "Подключение подписки сейчас недоступно."
@@ -53,6 +56,9 @@ type keyBroker struct {
 	tokenWait    time.Duration
 	pollInterval time.Duration
 
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	mu      sync.Mutex
 	pending map[int64]keyPending // telegram user ID -> awaited Claude token
 	flows   map[int64]struct{}   // telegram user IDs with a running ChatGPT login
@@ -64,7 +70,10 @@ type keyPending struct {
 }
 
 func newKeyBroker(baseURL, tokenFile string) *keyBroker {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &keyBroker{
+		ctx:          ctx,
+		cancel:       cancel,
 		baseURL:      strings.TrimRight(baseURL, "/"),
 		tokenFile:    tokenFile,
 		client:       &http.Client{Timeout: 15 * time.Second},
@@ -72,6 +81,13 @@ func newKeyBroker(baseURL, tokenFile string) *keyBroker {
 		pollInterval: keyPollInterval,
 		pending:      map[int64]keyPending{},
 		flows:        map[int64]struct{}{},
+	}
+}
+
+// stop cancels running ChatGPT logins (broker Close or reconfigure).
+func (k *keyBroker) stop() {
+	if k != nil {
+		k.cancel()
 	}
 }
 
@@ -144,14 +160,12 @@ func keyStateText(keys []personKey, provider string) string {
 			continue
 		}
 		switch k.State {
-		case "ready":
+		case "", "ready":
 			return "подключена подписка"
 		case "pending":
-			return "подключение не завершено"
-		case "expired":
-			return "срок действия истёк, подключите заново"
+			return "вход не завершён"
 		}
-		return "подключено"
+		return "не подключено"
 	}
 	return "не подключено"
 }
@@ -256,6 +270,9 @@ func (h *CommandHandler) startChatGPT(ctx context.Context, chatID, uid int64, em
 	if dl.ExpiresIn <= 0 {
 		dl.ExpiresIn = 600
 	}
+	if dl.ExpiresIn > keyMaxExpiresIn {
+		dl.ExpiresIn = keyMaxExpiresIn
+	}
 	mins := (dl.ExpiresIn + 59) / 60
 	h.reply(chatID, fmt.Sprintf("Откройте %s и введите код %s. Код действует %d мин.", dl.VerificationURL, dl.UserCode, mins))
 
@@ -265,13 +282,16 @@ func (h *CommandHandler) startChatGPT(ctx context.Context, chatID, uid int64, em
 			delete(k.flows, uid)
 			k.mu.Unlock()
 		}()
-		pctx, cancel := context.WithTimeout(context.Background(), time.Duration(dl.ExpiresIn)*time.Second)
+		pctx, cancel := context.WithTimeout(k.ctx, time.Duration(dl.ExpiresIn)*time.Second)
 		defer cancel()
 		t := time.NewTicker(k.pollInterval)
 		defer t.Stop()
 		for {
 			select {
 			case <-pctx.Done():
+				if k.ctx.Err() != nil {
+					return // broker closed or reconfigured
+				}
 				h.reply(chatID, "Вход не завершён, попробуйте ещё раз")
 				return
 			case <-t.C:
@@ -281,8 +301,16 @@ func (h *CommandHandler) startChatGPT(ctx context.Context, chatID, uid int64, em
 				continue
 			}
 			for _, key := range keys {
-				if key.Provider == "openai" && key.State == "ready" {
+				if key.Provider != "openai" {
+					continue
+				}
+				switch key.State {
+				case "", "ready":
 					h.reply(chatID, "ChatGPT подключён")
+					return
+				case "pending":
+				default: // denied, expired, ...
+					h.reply(chatID, "Вход отклонён или истёк, попробуйте ещё раз")
 					return
 				}
 			}
@@ -315,38 +343,105 @@ func (k *keyBroker) takePending(uid, chatID int64) bool {
 	return p.chatID == chatID && time.Now().Before(p.expires)
 }
 
-// HandleKeyInput runs before command and agent routing. A "/" message cancels
-// a pending token wait (and is not consumed). A non-command private message
-// from a user who awaits a Claude token is consumed here: it is deleted at
-// once, stored through the broker and never reaches agents or logs.
+const (
+	keyLooksLikeKeyReply = "Это похоже на ключ. Сообщение удалено. Чтобы подключить подписку, отправьте /key claude в личном чате и пришлите ключ следующим сообщением."
+	keyDeleteFailed      = "Не удалось удалить сообщение с ключом, удалите его вручную."
+)
+
+// looksLikeKey reports whether text contains an Anthropic token.
+func looksLikeKey(text string) bool { return strings.Contains(text, "sk-ant-") }
+
+// inlineKeyToken returns the token of "/key claude <token>".
+func inlineKeyToken(text string) (string, bool) {
+	f := strings.Fields(text)
+	if len(f) < 3 || !strings.EqualFold(f[1], "claude") {
+		return "", false
+	}
+	cmd := f[0]
+	if i := strings.Index(cmd, "@"); i != -1 {
+		cmd = cmd[:i]
+	}
+	if cmd != "/key" || !looksLikeKey(f[2]) {
+		return "", false
+	}
+	return f[2], true
+}
+
+// HandleKeyInput runs before command and agent routing, in every chat. A
+// message that contains an Anthropic token is always intercepted: deleted and
+// never passed on. In a private chat it is stored as the person's Claude key
+// when a /key claude wait is active or the message is "/key claude <token>".
+// Otherwise a "/" message cancels a pending wait (and is not consumed).
 func (h *CommandHandler) HandleKeyInput(msg *TGMessage) bool {
-	if h.keys == nil || msg == nil || msg.From == nil {
+	if msg == nil || msg.From == nil {
 		return false
 	}
 	uid := msg.From.ID
-	if strings.HasPrefix(msg.Text, "/") {
-		h.keys.clearPending(uid)
-		return false
-	}
-	if isGroupChat(msg.Chat.ID) || !h.keys.takePending(uid, msg.Chat.ID) {
-		return false
-	}
 	chatID := msg.Chat.ID
+	if !looksLikeKey(msg.Text) {
+		if h.keys == nil {
+			return false
+		}
+		if strings.HasPrefix(msg.Text, "/") {
+			h.keys.clearPending(uid)
+			return false
+		}
+		if isGroupChat(chatID) || !h.keys.takePending(uid, chatID) {
+			return false
+		}
+		h.consumeToken(msg, strings.TrimSpace(msg.Text))
+		return true
+	}
+
 	token := strings.TrimSpace(msg.Text)
+	waiting := false
+	if h.keys != nil {
+		if isGroupChat(chatID) {
+			// A wait in another chat is not consumed here.
+		} else if h.keys.takePending(uid, chatID) {
+			waiting = true
+		} else if t, ok := inlineKeyToken(msg.Text); ok {
+			token, waiting = t, true
+		}
+		if strings.HasPrefix(msg.Text, "/") {
+			h.keys.clearPending(uid)
+		}
+	}
+	if waiting {
+		h.consumeToken(msg, token)
+		return true
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := h.api.DeleteMessage(ctx, chatID, msg.MessageID); err != nil {
-		h.log.Warn("failed to delete key message", "chat_id", chatID)
+	deleted := h.api.DeleteMessage(ctx, chatID, msg.MessageID) == nil
+	msg.Text, msg.Caption = "", ""
+	if deleted {
+		h.reply(chatID, keyLooksLikeKeyReply)
+	} else {
+		h.reply(chatID, keyDeleteFailed)
 	}
-	msg.Text = "" // never let the token travel further
-	mapping, err := h.store.GetUserMapping(ctx, strconv.FormatInt(uid, 10))
+	return true
+}
+
+// consumeToken deletes the token message, stores the token and replies.
+func (h *CommandHandler) consumeToken(msg *TGMessage, token string) {
+	chatID := msg.Chat.ID
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	deleted := h.api.DeleteMessage(ctx, chatID, msg.MessageID) == nil
+	if !deleted {
+		h.log.Warn("failed to delete key message", "chat_id", chatID)
+		h.reply(chatID, keyDeleteFailed)
+	}
+	msg.Text, msg.Caption = "", "" // never let the token travel further
+	mapping, err := h.store.GetUserMapping(ctx, strconv.FormatInt(msg.From.ID, 10))
 	if err != nil || mapping == nil || mapping.ScionEmail == "" {
 		h.reply(chatID, registerHint)
-		return true
+		return
 	}
 	if token == "" {
 		h.reply(chatID, "Токен не подошёл")
-		return true
+		return
 	}
 	st, _, cerr := h.keys.call(ctx, http.MethodPut, "/v1/person-keys/anthropic", mapping.ScionEmail, token)
 	switch {
@@ -360,5 +455,4 @@ func (h *CommandHandler) HandleKeyInput(msg *TGMessage) bool {
 	default:
 		h.reply(chatID, keyRefusalText(st))
 	}
-	return true
 }

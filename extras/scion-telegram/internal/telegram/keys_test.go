@@ -182,20 +182,158 @@ func TestKey_Claude_SlashCancels(t *testing.T) {
 	h, tg := keyTestHandler(t, door)
 	h.HandleCommand(dm("/key claude"))
 	assert.False(t, h.HandleKeyInput(dm("/help")))
-	assert.False(t, h.HandleKeyInput(dm("sk-ant-oat01-x")), "after cancel the text is ordinary")
+	assert.False(t, h.HandleKeyInput(dm("plain text")), "after cancel plain text is ordinary")
+	// A token after cancel is not stored, but still intercepted.
+	assert.True(t, h.HandleKeyInput(dm("sk-ant-oat01-x")))
+	assert.Equal(t, keyLooksLikeKeyReply, lastText(t, tg))
+	assert.Empty(t, door.callList())
+}
+
+func TestKey_Claude_Expires_TokenStillIntercepted(t *testing.T) {
+	door := newFakeDoor(t)
+	h, tg := keyTestHandler(t, door)
+	h.keys.tokenWait = -time.Second
+	h.HandleCommand(dm("/key claude"))
+	m := dm("sk-ant-oat01-LEAK")
+	require.True(t, h.HandleKeyInput(m), "an expired wait must not let the token through")
+	assert.Equal(t, keyLooksLikeKeyReply, lastText(t, tg))
 	assert.Empty(t, door.callList())
 	tg.mu.Lock()
-	assert.Empty(t, tg.deletedMessages)
+	assert.Len(t, tg.deletedMessages, 1)
 	tg.mu.Unlock()
 }
 
-func TestKey_Claude_Expires(t *testing.T) {
+func TestKey_TokenInGroupAndWithoutKeysConfigured(t *testing.T) {
+	for _, withDoor := range []bool{true, false} {
+		var door *fakeDoor
+		if withDoor {
+			door = newFakeDoor(t)
+		}
+		h, tg := keyTestHandler(t, door)
+		m := dm("here sk-ant-oat01-LEAK")
+		m.Chat = TGChat{ID: -100, Type: "group"}
+		require.True(t, h.HandleKeyInput(m))
+		assert.Equal(t, keyLooksLikeKeyReply, lastText(t, tg))
+		tg.mu.Lock()
+		assert.Len(t, tg.deletedMessages, 1)
+		tg.mu.Unlock()
+		if door != nil {
+			assert.Empty(t, door.callList())
+		}
+	}
+}
+
+func TestKey_InlineToken(t *testing.T) {
 	door := newFakeDoor(t)
-	h, _ := keyTestHandler(t, door)
-	h.keys.tokenWait = -time.Second
-	h.HandleCommand(dm("/key claude"))
-	assert.False(t, h.HandleKeyInput(dm("sk-ant-oat01-x")))
+	h, tg := keyTestHandler(t, door)
+	require.True(t, h.HandleKeyInput(dm("/key claude sk-ant-oat01-INLINE")))
+	assert.Equal(t, "Claude подключён", lastText(t, tg))
+	c := door.callList()[0]
+	assert.Equal(t, "PUT", c.method)
+	assert.Equal(t, "sk-ant-oat01-INLINE", c.body)
+	tg.mu.Lock()
+	assert.Len(t, tg.deletedMessages, 1)
+	tg.mu.Unlock()
+}
+
+func TestKey_DeleteFailureAsksManualDelete(t *testing.T) {
+	door := newFakeDoor(t)
+	h, tg := keyTestHandler(t, door)
+	tg.srv.Close() // Telegram unreachable: deleteMessage fails
+	h.api = NewAPIClient("test-token", tg.srv.URL)
+	h.HandleKeyInput(dm("sk-ant-oat01-X"))
+	// replies cannot be delivered either, so assert via the broker state: no PUT
 	assert.Empty(t, door.callList())
+}
+
+func TestKey_States(t *testing.T) {
+	keys := []personKey{{Provider: "anthropic", State: "pending"}, {Provider: "openai", State: "denied"}}
+	assert.Equal(t, "вход не завершён", keyStateText(keys, "anthropic"))
+	assert.Equal(t, "не подключено", keyStateText(keys, "openai"))
+	assert.Equal(t, "подключена подписка", keyStateText([]personKey{{Provider: "openai"}}, "openai"))
+}
+
+func TestKey_ChatGPT_Denied(t *testing.T) {
+	door := newFakeDoor(t)
+	door.keys = `[{"provider":"openai","kind":"device","state":"denied"}]`
+	h, tg := keyTestHandler(t, door)
+	h.HandleCommand(dm("/key chatgpt"))
+	require.Eventually(t, func() bool { return lastTextOrEmpty(tg) == "Вход отклонён или истёк, попробуйте ещё раз" }, 3*time.Second, 20*time.Millisecond)
+}
+
+func TestKey_ChatGPT_StopCancelsPoll(t *testing.T) {
+	door := newFakeDoor(t)
+	door.keys = `[{"provider":"openai","kind":"device","state":"pending"}]`
+	h, tg := keyTestHandler(t, door)
+	h.HandleCommand(dm("/key chatgpt"))
+	h.keys.stop()
+	require.Eventually(t, func() bool {
+		h.keys.mu.Lock()
+		defer h.keys.mu.Unlock()
+		return len(h.keys.flows) == 0
+	}, 2*time.Second, 10*time.Millisecond)
+	assert.Len(t, sentTexts(tg), 1, "no completion message after cancel")
+}
+
+func TestKey_EnvFallback(t *testing.T) {
+	t.Setenv(envKeysURL, "http://127.0.0.1:1")
+	t.Setenv(envKeysTokenFile, "/nonexistent")
+	tg := newFakeTGServerV2(t)
+	b := newTestBrokerV2(t, tg)
+	require.NoError(t, b.Configure(map[string]string{
+		"bot_token": "test-token", "api_base_url": tg.srv.URL, "hub_url": "http://hub.test",
+		"broker_id": "b", "inbound_mode": "poll", "db_path": filepath.Join(t.TempDir(), "x.db"),
+	}))
+	require.NotNil(t, b.gen.commands.keys)
+	assert.Equal(t, "http://127.0.0.1:1", b.gen.commands.keys.baseURL)
+	require.NoError(t, b.Configure(map[string]string{
+		"bot_token": "test-token", "api_base_url": tg.srv.URL, "hub_url": "http://hub.test",
+		"broker_id": "b", "inbound_mode": "poll", "db_path": filepath.Join(t.TempDir(), "y.db"),
+		"keys_url": "http://cfg", "keys_token_file": "/cfg",
+	}))
+	assert.Equal(t, "http://cfg", b.gen.commands.keys.baseURL)
+}
+
+// Through the broker entry point: a token never reaches DM routing or the Hub.
+func TestKey_TokenNeverReachesAgentRouting(t *testing.T) {
+	for _, wait := range []bool{false, true} {
+		for _, photo := range []bool{false, true} {
+			tg := newFakeTGServerV2(t)
+			hub := newFakeHubClient()
+			b := newTestBrokerV2WithHub(t, tg, hub)
+			linkTestUser(t, b.store, 42, "ann@example.com")
+			door := newFakeDoor(t)
+			f := filepath.Join(t.TempDir(), "tok")
+			require.NoError(t, os.WriteFile(f, []byte("s"), 0o600))
+			b.gen.commands.keys = newKeyBroker(door.srv.URL, f)
+			if wait {
+				b.handleIncomingMessageV2(b.gen, dm("/key claude"))
+			}
+			m := dm("sk-ant-oat01-LEAK")
+			if photo {
+				m.Text = ""
+				m.Caption = "sk-ant-oat01-LEAK"
+				m.Photo = []PhotoSize{{FileID: "f"}}
+			}
+			before := len(sentTexts(tg))
+			b.handleIncomingMessageV2(b.gen, m)
+			hub.mu.Lock()
+			assert.Empty(t, hub.listAgentsCalls)
+			assert.Empty(t, hub.listUserProjectsCalls)
+			assert.Zero(t, hub.listFreshCalls)
+			hub.mu.Unlock()
+			out := sentTexts(tg)[before:]
+			require.Len(t, out, 1, "wait=%v photo=%v", wait, photo)
+			if wait {
+				assert.Equal(t, "Claude подключён", out[0])
+			} else {
+				assert.Equal(t, keyLooksLikeKeyReply, out[0])
+			}
+			tg.mu.Lock()
+			assert.NotEmpty(t, tg.deletedMessages)
+			tg.mu.Unlock()
+		}
+	}
 }
 
 func TestKey_Claude_OtherUserNotConsumed(t *testing.T) {

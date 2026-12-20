@@ -585,6 +585,9 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		prev: b.lastRetired, done: make(chan struct{}),
 	}
 	b.lastRetired = retired.done
+	if b.gen != nil && b.gen.commands != nil {
+		b.gen.commands.keys.stop() // cancel running ChatGPT logins
+	}
 	b.gen = &configGen{
 		api:           api,
 		botID:         bot.ID,
@@ -600,6 +603,12 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	b.mode = botMode
 	b.leadTemplates = config["lead_templates"]
 	b.keysURL, b.keysTokenFile = config[configKeyKeysURL], config[configKeyKeysTokenFile]
+	if b.keysURL == "" {
+		b.keysURL = os.Getenv(envKeysURL)
+	}
+	if b.keysTokenFile == "" {
+		b.keysTokenFile = os.Getenv(envKeysTokenFile)
+	}
 	b.inboundMode = inboundMode
 	b.webhookURL = webhookURL
 	b.webhookSecret = webhookSecret
@@ -2089,6 +2098,9 @@ func (b *TelegramBrokerV2) Close() error {
 	sendQueue := b.sendQueue
 	gen := b.gen
 	b.mu.Unlock()
+	if gen != nil && gen.commands != nil {
+		gen.commands.keys.stop()
+	}
 
 	// Let earlier configurations finish shutting down first.
 	b.retiring.Wait()
