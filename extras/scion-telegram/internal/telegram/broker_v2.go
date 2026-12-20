@@ -113,6 +113,8 @@ type TelegramBrokerV2 struct {
 	// from the plugin config keys mode and lead_templates.
 	mode          string
 	leadTemplates string
+	// keysURL and keysTokenFile enable /key (door key broker).
+	keysURL, keysTokenFile string
 	// leadTplCache holds per-project agent templates for the lead/main
 	// notification split (see notify_lead_filter.go).
 	leadTplMu    sync.Mutex
@@ -583,6 +585,9 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		prev: b.lastRetired, done: make(chan struct{}),
 	}
 	b.lastRetired = retired.done
+	if b.gen != nil && b.gen.commands != nil {
+		b.gen.commands.keys.stop() // cancel running ChatGPT logins
+	}
 	b.gen = &configGen{
 		api:           api,
 		botID:         bot.ID,
@@ -597,6 +602,13 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	b.notifyFilter = notifyFilter
 	b.mode = botMode
 	b.leadTemplates = config["lead_templates"]
+	b.keysURL, b.keysTokenFile = config[configKeyKeysURL], config[configKeyKeysTokenFile]
+	if b.keysURL == "" {
+		b.keysURL = os.Getenv(envKeysURL)
+	}
+	if b.keysTokenFile == "" {
+		b.keysTokenFile = os.Getenv(envKeysTokenFile)
+	}
 	b.inboundMode = inboundMode
 	b.webhookURL = webhookURL
 	b.webhookSecret = webhookSecret
@@ -694,6 +706,9 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	// Create component handlers.
 	b.gen.commands = NewCommandHandler(b.store, b.api, b.hubClient, bot.Username, b.log)
 	b.gen.commands.mode, b.gen.commands.leadTemplates = b.mode, b.leadTemplates
+	if b.keysURL != "" && b.keysTokenFile != "" {
+		b.gen.commands.keys = newKeyBroker(b.keysURL, b.keysTokenFile)
+	}
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
 	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
 	b.gen.registration.onLinkChange = b.clearAgentListRefusals
@@ -846,6 +861,7 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 		{Command: "restart", Description: "Restart an agent: /restart <project> <agent>"},
 		{Command: "status", Description: "Show linked groups and registration status"},
 		{Command: "notifications", Description: "Manage agent notification subscriptions"},
+		{Command: "key", Description: "Подключить свою подписку Claude или ChatGPT"},
 		{Command: "help", Description: "Show available commands"},
 	}
 	groupCommands := []BotCommand{
@@ -2082,6 +2098,9 @@ func (b *TelegramBrokerV2) Close() error {
 	sendQueue := b.sendQueue
 	gen := b.gen
 	b.mu.Unlock()
+	if gen != nil && gen.commands != nil {
+		gen.commands.keys.stop()
+	}
 
 	// Let earlier configurations finish shutting down first.
 	b.retiring.Wait()
@@ -2367,6 +2386,11 @@ func (b *TelegramBrokerV2) handleIncomingMessageV2(g *configGen, tgMsg *TGMessag
 
 	if botInfo != nil && tgMsg.From != nil && tgMsg.From.ID == botInfo.ID {
 		b.log.Debug("Filtered echo message from bot", "message_id", tgMsg.MessageID)
+		return
+	}
+
+	// A pending /key token is consumed before anything else sees it.
+	if g.commands.HandleKeyInput(tgMsg) {
 		return
 	}
 
