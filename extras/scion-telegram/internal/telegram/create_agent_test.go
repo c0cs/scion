@@ -14,7 +14,12 @@
 
 package telegram
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
 
 func TestParseNewArgs(t *testing.T) {
 	cases := []struct{ in, name, tpl, task string }{
@@ -57,13 +62,13 @@ func TestTemplateRole(t *testing.T) {
 	cases := map[string]string{
 		"lead-hub":       "full",
 		"lead-codex-hub": "full",
-		"ro":                 "readonly",
-		"Case":               "none",
-		"case":               "",
-		"x":                  "",
-		"bad":                "",
-		"other":              "",
-		"":                   "",
+		"ro":             "readonly",
+		"Case":           "none",
+		"case":           "",
+		"x":              "",
+		"bad":            "",
+		"other":          "",
+		"":               "",
 	}
 	for tpl, want := range cases {
 		if got := templateRole(spec, tpl); got != want {
@@ -73,4 +78,33 @@ func TestTemplateRole(t *testing.T) {
 	if got := templateRole("", "lead-hub"); got != "" {
 		t.Errorf("empty spec = %q", got)
 	}
+}
+
+func TestTemplateBroker(t *testing.T) {
+	spec := " lead = broker-lead , other=b2,bad,spaced=a b,=x,Case=b3"
+	cases := map[string]string{
+		"lead":   "broker-lead",
+		"other":  "b2",
+		"Case":   "b3",
+		"case":   "",
+		"bad":    "",
+		"spaced": "",
+		"nope":   "",
+		"":       "",
+	}
+	for tpl, want := range cases {
+		if got := templateBroker(spec, tpl); got != want {
+			t.Errorf("templateBroker(%q) = %q, want %q", tpl, got, want)
+		}
+	}
+	if got := templateBroker("", "lead"); got != "" {
+		t.Errorf("empty spec = %q", got)
+	}
+}
+
+func TestCheckRemovedTemplateProfiles(t *testing.T) {
+	require.NoError(t, checkRemovedTemplateProfiles(map[string]string{"template_brokers": "a=b"}))
+	assert.ErrorContains(t, checkRemovedTemplateProfiles(map[string]string{"template_profiles": "a=gpu"}), "template_profiles")
+	t.Setenv(removedTemplateProfilesEnv, "a=gpu")
+	assert.ErrorContains(t, checkRemovedTemplateProfiles(nil), "SCION_TELEGRAM_TEMPLATE_PROFILES")
 }

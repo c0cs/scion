@@ -71,6 +71,10 @@ type CommandHandler struct {
 	cachedProjects []ProjectOption
 	projectsMu     sync.Mutex // guards cachedProjects
 
+	// templateBrokers is the template_brokers plugin config value
+	// ("template=broker,..."); empty falls back to the environment.
+	templateBrokers string
+
 	// onAgentCreated, when set, is called with the creator's Telegram user
 	// ID, project ID and agent slug once /new has accepted an agent, so the
 	// broker can route the user's direct messages to it.
