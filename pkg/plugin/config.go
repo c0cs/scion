@@ -169,6 +169,11 @@ type GRPCBrokerClient interface {
 	OnReconnect(fn func())
 }
 
+// CapabilityDMMirror is reported by a broker plugin that handles
+// eventbus.TopicUserMirror: it delivers such a message to the private chat of
+// the topic's user and nowhere else.
+const CapabilityDMMirror = "dm-mirror"
+
 // PluginInfo contains metadata reported by a plugin via the GetInfo() RPC call.
 type PluginInfo struct {
 	// Name is the plugin's self-reported name.

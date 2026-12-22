@@ -31,6 +31,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1108,8 +1109,10 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 					observer := isObserverBroker(pluginMgr, bt)
 					channelID := pluginChannelID(pluginMgr, bt)
 					surface := pluginMgr.GetPluginSurface(scionplugin.PluginTypeBroker, bt)
+					_, _, caps, _ := pluginMgr.BrokerInfo(bt)
+					dmMirror := slices.Contains(caps, scionplugin.CapabilityDMMirror)
 					namedBuses = append(namedBuses, eventbus.NamedEventBus{
-						Name: bt, Bus: b, Observer: observer, ChannelID: channelID, Surface: surface,
+						Name: bt, Bus: b, Observer: observer, ChannelID: channelID, Surface: surface, DMMirror: dmMirror,
 					})
 					log.Printf("Message broker spoke added: name=%s channel_id=%s surface=%s observer=%v", bt, channelID, surface, observer)
 				}
@@ -1132,6 +1135,7 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 				}
 
 				fanout := eventbus.NewFanOutEventBus(namedBuses, logging.Subsystem("hub.eventbus.fanout"))
+				hubSrv.SetDMMirror(vs.Server.MessageBroker.DMMirror)
 				hubSrv.StartMessageBroker(fanout)
 				log.Printf("Message broker started: fan-out with %d spoke(s)", len(namedBuses))
 

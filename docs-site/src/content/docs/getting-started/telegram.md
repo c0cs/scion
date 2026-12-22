@@ -138,6 +138,15 @@ auto-enables the message broker whenever a broker plugin is configured, and adds
 — but it is not required here.)
 :::
 
+:::note[The same conversation in the web chat and in Telegram]
+By default a message shows only on the side it was sent from or answered to. Set
+`server.message_broker.dm_mirror: true` and restart the Hub to see a direct conversation
+with an agent in full on both sides: what you write to the agent in the web chat, and its
+answers there, are also sent to your private chat with the bot you last wrote to that agent
+from (or created it from), and the web chat lists the Telegram messages. Group chats never
+get these messages. Attachments are shown by name only.
+:::
+
 ---
 
 ## Step 3: Register your Telegram identity

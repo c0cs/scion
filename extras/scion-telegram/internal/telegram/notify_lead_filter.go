@@ -16,6 +16,7 @@ package telegram
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,7 +38,7 @@ type leadTplEntry struct {
 
 // notifyOtherBot reports whether msg is a state-change or input-needed
 // notification that belongs to the other bot of a main/lead pair: the lead
-// bot delivers only agents created from the project's lead template, the
+// bot delivers only agents created from one of the project's lead templates, the
 // main bot skips them. In lead mode a project without a lead template is
 // skipped entirely; in main mode it is delivered. Other modes and other
 // message types are never filtered. When the agent's template cannot be
@@ -54,11 +55,11 @@ func (b *TelegramBrokerV2) notifyOtherBot(ctx context.Context, store Store, hub 
 	if agentSlug == "" {
 		return false
 	}
-	leadTpl, _, ok := leadTemplateFor(b.leadTemplates, b.resolveProjectSlug(ctx, store, projectID))
-	if !ok {
-		leadTpl, _, ok = leadTemplateFor(b.leadTemplates, projectID)
+	leadTpls := leadTemplatesOf(b.leadTemplates, b.resolveProjectSlug(ctx, store, projectID))
+	if len(leadTpls) == 0 {
+		leadTpls = leadTemplatesOf(b.leadTemplates, projectID)
 	}
-	if !ok {
+	if len(leadTpls) == 0 {
 		// No lead template: the lead bot shows only its own leads, the main
 		// bot delivers as before.
 		if b.mode == modeLead {
@@ -70,7 +71,7 @@ func (b *TelegramBrokerV2) notifyOtherBot(ctx context.Context, store Store, hub 
 	}
 
 	tpl, known := b.agentTemplate(ctx, store, hub, msg, projectID, agentSlug)
-	isLead := known && tpl == leadTpl
+	isLead := known && slices.Contains(leadTpls, tpl)
 	skip := isLead // main: unknown template fails open
 	if b.mode == modeLead {
 		skip = !isLead // lead: unknown template fails closed

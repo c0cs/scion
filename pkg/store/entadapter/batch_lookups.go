@@ -183,6 +183,13 @@ func (s *MessageStore) latestMessagesPerGroup(
 		if opts.Channel != "" {
 			inner.Where(entsql.EQ(innerTbl.C(message.FieldChannel), opts.Channel))
 		}
+		if len(opts.Channels) > 0 {
+			channels := make([]any, len(opts.Channels))
+			for i, c := range opts.Channels {
+				channels[i] = c
+			}
+			inner.Where(entsql.In(innerTbl.C(message.FieldChannel), channels...))
+		}
 		var excludeMention bool
 		var otherExcluded []any
 		for _, t := range opts.ExcludeTypes {

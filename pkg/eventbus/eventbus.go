@@ -30,6 +30,7 @@ package eventbus
 
 import (
 	"context"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
@@ -77,6 +78,29 @@ func TopicAllAgentMessages(projectID string) string {
 // TopicUserMessages returns the topic for messages directed at a specific user in a project.
 func TopicUserMessages(projectID, userID string) string {
 	return projectkeys.UserTopic(projectID, userID)
+}
+
+// userMirrorSuffix ends a TopicUserMirror topic.
+const userMirrorSuffix = ".mirror"
+
+// TopicUserMirror returns the topic of the direct messages between a user and
+// an agent that are mirrored to the user's private chat on another channel.
+// Only the hub publishes on it.
+func TopicUserMirror(projectID, userID string) string {
+	return strings.TrimSuffix(projectkeys.UserTopic(projectID, userID), ".messages") + userMirrorSuffix
+}
+
+// ParseUserMirrorTopic returns the project and user of a TopicUserMirror topic.
+func ParseUserMirrorTopic(topic string) (projectID, userID string, ok bool) {
+	base, found := strings.CutSuffix(topic, userMirrorSuffix)
+	if !found {
+		return "", "", false
+	}
+	parsed, err := projectkeys.ParseTopic(base + ".messages")
+	if err != nil || parsed.Kind != projectkeys.TopicKindUser || parsed.ProjectID == "" || parsed.Actor == "" {
+		return "", "", false
+	}
+	return parsed.ProjectID, parsed.Actor, true
 }
 
 // TopicAllUserMessages returns a wildcard pattern matching all user message

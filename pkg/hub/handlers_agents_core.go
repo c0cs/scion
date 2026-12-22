@@ -3074,6 +3074,7 @@ func (s *Server) createAgentInProject(
 		return
 	}
 	stampAgentPersistence(agent, persistence, persistenceSource)
+	s.stampDMMirrorChannel(ctx, agent)
 
 	// Substrate source_tag (GoogleCloudPlatform/scion#7085): gated behind
 	// hub.substrate_snapshots and validated syntactically before storing or

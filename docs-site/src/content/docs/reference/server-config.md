@@ -769,6 +769,14 @@ On SQLite, the first start after upgrading builds the same indexes before the Hu
 The three participant and sender indexes take disk space too: about 370 MiB per million messages on SQLite. The cost is per message, whatever the message length. The sender/recipient pair index adds to it by holding both IDs of every message with a recipient.
 :::
 
+### Message Broker (`server.message_broker`)
+
+| Field | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `enabled` | bool | `false` | Start the message broker. Turned on automatically when a broker plugin is configured. |
+| `types` | list | | Broker plugins that take part in message routing. |
+| `dm_mirror` | bool | `false` | Show a direct conversation between a user and an agent in full both in the web chat and in the external chat the user last wrote to that agent from. Works with plugins that report the `dm-mirror` capability (Telegram). Restart to apply. |
+
 ### Authentication (`server.auth`)
 
 | Field | Type | Default | Description |

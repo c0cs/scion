@@ -1907,6 +1907,10 @@ type V1MessageBrokerConfig struct {
 	// When non-empty, all listed plugins run concurrently via FanOutBroker.
 	// Falls back to Type (singular) for backward compatibility.
 	Types []string `json:"types,omitempty" yaml:"types,omitempty" koanf:"types"`
+	// DMMirror shows a direct conversation between a user and an agent in
+	// full both in the web chat and in the external chat (such as a Telegram
+	// bot) the user last wrote to that agent from. Default false.
+	DMMirror bool `json:"dm_mirror,omitempty" yaml:"dm_mirror,omitempty" koanf:"dm_mirror"`
 }
 
 // V1NativeChatConfig configures the built-in native chat feature.

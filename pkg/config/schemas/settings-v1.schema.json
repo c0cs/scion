@@ -3856,7 +3856,8 @@
           "type": "array",
           "items": { "type": "string" },
           "description": "Broker plugin names for fan-out mode. When non-empty, takes precedence over type."
-        }
+        },
+        "dm_mirror": { "type": "boolean", "default": false, "description": "Show a direct conversation between a user and an agent in full both in the web chat and in the external chat the user last wrote to that agent from. Works with broker plugins that report the dm-mirror capability." }
       },
       "additionalProperties": false
     },

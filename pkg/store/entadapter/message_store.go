@@ -685,6 +685,9 @@ func (s *MessageStore) ListMessages(ctx context.Context, filter store.MessageFil
 	if filter.Channel != "" {
 		query.Where(message.ChannelEQ(filter.Channel))
 	}
+	if len(filter.Channels) > 0 {
+		query.Where(message.ChannelIn(filter.Channels...))
+	}
 	if filter.ConversationID != "" {
 		cid, err := parseUUID(filter.ConversationID)
 		if err != nil {

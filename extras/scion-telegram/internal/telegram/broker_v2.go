@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/plugin"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
@@ -1123,6 +1124,10 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 		b.sentIDsMu.Unlock()
 	}
 
+	if mirrorProject, mirrorUser, ok := eventbus.ParseUserMirrorTopic(topic); ok {
+		return b.publishDMMirror(ctx, api, sq, store, hubClient, mirrorProject, mirrorUser, msg)
+	}
+
 	// Determine the project and agent from the topic.
 	projectID, agentSlug := parseTopicComponents(topic)
 
@@ -1263,8 +1268,10 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 		}
 	}
 
-	// Priority 1: Direct chat ID from metadata.
-	if len(chatIDs) == 0 && msg != nil && msg.Metadata != nil {
+	// Priority 1: Direct chat ID from metadata. Not for a direct message to a
+	// user whose chat the store can tell: the sending agent writes the
+	// metadata and must not pick the chat.
+	if len(chatIDs) == 0 && (!isRecipientRouted || store == nil) && msg != nil && msg.Metadata != nil {
 		if chatIDStr, ok := msg.Metadata["telegram_chat_id"]; ok {
 			if chatID, err := strconv.ParseInt(chatIDStr, 10, 64); err == nil {
 				chatIDs = append(chatIDs, chatID)
@@ -2229,7 +2236,7 @@ func (b *TelegramBrokerV2) GetInfo() (*plugin.PluginInfo, error) {
 	return &plugin.PluginInfo{
 		Name:         "telegram",
 		Version:      "2.0.0",
-		Capabilities: []string{"echo-filter", "long-polling", "telegram-bot-api", "user-registration", "inline-keyboards", "group-links", "mention-routing"},
+		Capabilities: []string{"echo-filter", "long-polling", "telegram-bot-api", "user-registration", "inline-keyboards", "group-links", "mention-routing", plugin.CapabilityDMMirror},
 	}, nil
 }
 

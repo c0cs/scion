@@ -2194,10 +2194,11 @@ func (s *Server) ensureBrokerSpoke(mgr IntegrationManager, name string) {
 		return
 	}
 
-	var observer bool
+	var observer, dmMirror bool
 	var channelID string
 	if _, cID, caps, infoErr := mgr.BrokerInfo(name); infoErr == nil {
 		channelID = cID
+		dmMirror = slices.Contains(caps, plugin.CapabilityDMMirror)
 		for _, cap := range caps {
 			if strings.EqualFold(cap, "observer") {
 				observer = true
@@ -2211,6 +2212,7 @@ func (s *Server) ensureBrokerSpoke(mgr IntegrationManager, name string) {
 		Bus:       newBus,
 		Observer:  observer,
 		ChannelID: channelID,
+		DMMirror:  dmMirror,
 		Surface:   mgr.GetPluginSurface(plugin.PluginTypeBroker, name),
 	}
 	if err := fanout.AddSpoke(spoke); err != nil {
@@ -2245,10 +2247,11 @@ func (s *Server) refreshBrokerSpoke(mgr IntegrationManager, name string) error {
 		return fmt.Errorf("get broker %q: %w", name, err)
 	}
 
-	var observer bool
+	var observer, dmMirror bool
 	var channelID string
 	if _, cID, caps, infoErr := mgr.BrokerInfo(name); infoErr == nil {
 		channelID = cID
+		dmMirror = slices.Contains(caps, plugin.CapabilityDMMirror)
 		for _, cap := range caps {
 			if strings.EqualFold(cap, "observer") {
 				observer = true
@@ -2262,6 +2265,7 @@ func (s *Server) refreshBrokerSpoke(mgr IntegrationManager, name string) error {
 		Bus:       newBus,
 		Observer:  observer,
 		ChannelID: channelID,
+		DMMirror:  dmMirror,
 		Surface:   mgr.GetPluginSurface(plugin.PluginTypeBroker, name),
 	}
 	err = fanout.ReplaceSpoke(name, spoke)

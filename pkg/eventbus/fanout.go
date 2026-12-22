@@ -53,6 +53,9 @@ type NamedEventBus struct {
 	// channel→surface resolution uses this value before falling back to
 	// name-based mapping.
 	Surface string
+	// DMMirror marks a spoke that accepts mirrored direct messages
+	// (TopicUserMirror) and delivers them only to that user's private chat.
+	DMMirror bool
 	// state is the per-registration publish state, set by the
 	// FanOutEventBus when the spoke is added.
 	state *spokeState
@@ -388,6 +391,27 @@ func (f *FanOutEventBus) Publish(ctx context.Context, topic string, msg *message
 	return errors.Join(errs...)
 }
 
+// PublishDMMirror publishes msg on a user's mirror topic to the one spoke
+// whose routing key is channel, and to no other spoke: not to the inprocess
+// spoke either, because the message is already stored. The spoke must have
+// declared DMMirror; any other spoke could route the message elsewhere.
+func (f *FanOutEventBus) PublishDMMirror(ctx context.Context, channel, projectID, userID string, msg *messages.StructuredMessage) error {
+	f.mu.RLock()
+	var target *NamedEventBus
+	for i := range f.buses {
+		nb := f.buses[i]
+		if nb.Name != InProcessBusName && nb.DMMirror && routingKey(nb.Name, nb.ChannelID) == channel {
+			target = &nb
+			break
+		}
+	}
+	f.mu.RUnlock()
+	if target == nil {
+		return fmt.Errorf("no broker mirrors direct messages on channel %q", channel)
+	}
+	return f.callSpoke(ctx, TopicUserMirror(projectID, userID), msg, *target)
+}
+
 // Subscribe registers a handler for the given pattern across all spokes.
 // The handler is only installed on the inprocess spoke; external spokes
 // receive the pattern with a nil handler so they can set up remote-side
@@ -463,6 +487,7 @@ type BusChannel struct {
 	Observer  bool
 	ChannelID string
 	Surface   string
+	DMMirror  bool
 }
 
 // RoutingKey is the value a message's Channel must equal for Publish to
@@ -493,6 +518,7 @@ func (f *FanOutEventBus) BusChannels() []BusChannel {
 			Observer:  nb.Observer,
 			ChannelID: nb.ChannelID,
 			Surface:   nb.Surface,
+			DMMirror:  nb.DMMirror,
 		})
 	}
 	return channels

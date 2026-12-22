@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -130,6 +131,9 @@ func (t chatReadTarget) containsMessage(msg *store.Message) bool {
 	if f.Channel != "" && msg.Channel != f.Channel {
 		return false
 	}
+	if len(f.Channels) > 0 && !slices.Contains(f.Channels, msg.Channel) {
+		return false
+	}
 	if f.ConversationID == "" || msg.ConversationID != f.ConversationID {
 		return false
 	}
@@ -238,6 +242,9 @@ func (s *Server) resolveChatReadTarget(ctx context.Context, wcs WebChatStore, ke
 		// messages from Discord, telegram, etc. that share the same
 		// conversation_id. Widening is not recoverable; narrowing is.
 		target.Filter = store.MessageFilter{Channel: historyChannel, ConversationID: convResult.ConversationID}
+		if isDM {
+			s.limitDMToChatChannels(&target.Filter.Channel, &target.Filter.Channels)
+		}
 		target.ConversationID = convResult.ConversationID
 		return target, nil
 	case isDM:

@@ -468,6 +468,22 @@ func leadTemplateFor(spec, project string) (template, broker string, ok bool) {
 	return t, b, t != ""
 }
 
+// leadTemplatesOf returns every lead template listed for a project.
+func leadTemplatesOf(spec, project string) []string {
+	var out []string
+	for _, item := range strings.Split(spec, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(item), "=")
+		if !ok || project == "" || !strings.EqualFold(strings.TrimSpace(k), project) {
+			continue
+		}
+		t, _, _ := strings.Cut(v, ":")
+		if t = strings.TrimSpace(t); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // isLeadTemplate reports whether a template is any project's lead template.
 func isLeadTemplate(spec, template string) bool {
 	if template == "" {

@@ -4402,6 +4402,7 @@ type MessageFilter struct {
 	// keeping sole-copy mention rows visible (ptone/scion#8303).
 	ExcludeFanoutCopies bool
 	Channel             string    // Filter by channel (e.g. "web", "discord")
+	Channels            []string  // Filter by any of these channels
 	ConversationID      string    // Filter by conversation_id (S4 conversation model)
 	Before              time.Time // Upper bound for created_at (exclusive)
 	After               time.Time // Lower bound for created_at (exclusive)
@@ -4412,6 +4413,7 @@ type MessageFilter struct {
 // MessageFilter field of the same name; empty fields do not filter.
 type LatestMessageOptions struct {
 	Channel      string   // Only messages on this channel
+	Channels     []string // Only messages on any of these channels
 	ExcludeTypes []string // Ignore messages of these types
 }
 

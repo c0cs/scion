@@ -2573,6 +2573,14 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		}
 	}
 	s.events.PublishUserMessage(ctx, storeMsg, attachmentRefs, recordedRefs)
+	if s.dmMirror.Load() && !isNonDM && storeMsg.DispatchState != store.MessageDispatchFailed && GetBrokerIdentityFromContext(ctx) == nil {
+		names := make([]string, 0, len(attachmentRefs))
+		for _, ref := range attachmentRefs {
+			names = append(names, ref.Name)
+		}
+		mirrored := *storeMsg
+		go s.mirrorDM(context.WithoutCancel(ctx), key, primaryAgent, user.ID(), &mirrored, names)
+	}
 	if isNonDM {
 		if settleMemberFanout != nil {
 			// Deliver the settled snapshot to the single ordered job started
@@ -3921,6 +3929,7 @@ func (s *Server) handleConversationHistory(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if (filter.Channel != "" && anchor.Channel != filter.Channel) ||
+			(len(filter.Channels) > 0 && !slices.Contains(filter.Channels, anchor.Channel)) ||
 			filter.ConversationID == "" || anchor.ConversationID != filter.ConversationID ||
 			isReactionRowType(anchor.Type) {
 			writeAroundMessageUnavailable(w)
@@ -4735,10 +4744,12 @@ func (s *Server) conversationRecentMessages(
 			// Never-used DM: matches nativeDMLastMessagesFromConversations' behaviour exactly.
 			return nil, nil
 		}
+		scope := s.dmMessageScope()
 		filter = store.MessageFilter{
-			Channel:        nativeDMMessageScope.Channel,
+			Channel:        scope.Channel,
+			Channels:       scope.Channels,
 			ConversationID: conv.ConversationID,
-			ExcludeTypes:   nativeDMMessageScope.ExcludeTypes,
+			ExcludeTypes:   scope.ExcludeTypes,
 		}
 	} else {
 		if wcs == nil {
@@ -5515,7 +5526,7 @@ func (s *Server) nativeDMLastMessagesFromConversations(ctx context.Context, keys
 	if len(convIDs) == 0 {
 		return result, nil
 	}
-	latest, err := s.store.LatestMessagesByConversationIDs(ctx, convIDs, nativeDMMessageScope)
+	latest, err := s.store.LatestMessagesByConversationIDs(ctx, convIDs, s.dmMessageScope())
 	if err != nil {
 		return nil, fmt.Errorf("latest DM conversation messages: %w", err)
 	}

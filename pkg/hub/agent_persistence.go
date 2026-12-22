@@ -138,10 +138,10 @@ func dispatchPersistence(a *store.Agent) api.Persistence {
 }
 
 // keepPersistenceStamp returns next (an annotations update) with the
-// persistence stamp of prev in place of anything next says about it: the
-// value is fixed at create and an update can neither set nor clear it.
+// persistence stamp and the DM mirror channel of prev in place of anything
+// next says about them: each value is fixed at create and an update can neither set nor clear it.
 func keepPersistenceStamp(prev, next map[string]string) map[string]string {
-	for _, k := range []string{annotationPersistence, annotationPersistenceSource} {
+	for _, k := range []string{annotationPersistence, annotationPersistenceSource, annotationDMMirrorChannel} {
 		v, ok := prev[k]
 		if !ok {
 			delete(next, k)

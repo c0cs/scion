@@ -1806,6 +1806,10 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 
 	s.recordAdmittedH2PolicyDecisions(ctx, &h2PolicyRes, persistedMessageID)
 
+	if persistedMessageID != "" && result.ConvResult != nil && result.ConvResult.Kind == "direct" {
+		s.mirrorDM(ctx, result.ConvResult.ExternalRef, agent, result.RecipientID, storeMsg, req.Attachments)
+	}
+
 	if isGroupPost && primaryPersisted && storeMsg.ConversationID != "" && agent.ProjectID != "" {
 		var mentionAgentIDs []string
 		if resolvedMentions != nil && len(resolvedMentions.AuthorizedOrdered) > 0 {
