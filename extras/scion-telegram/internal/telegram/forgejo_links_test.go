@@ -41,7 +41,8 @@ func TestParseForgejoLinks(t *testing.T) {
 		assert.Empty(t, parseForgejoLinks("http://localhost:3030/alpha/repo/src/commit/abc123/x.txt"))
 	})
 	t.Run("other host, scheme or port ignored", func(t *testing.T) {
-		assert.Empty(t, parseForgejoLinks("http://example.com:3030/alpha/repo/src/commit/"+testSHA+"/x.txt"))
+		assert.Empty(t, parseForgejoLinks("http://example.com/alpha/repo/src/commit/"+testSHA+"/x.txt"))
+		assert.Len(t, parseForgejoLinks("http://hub.example.ts.net:3030/alpha/repo/src/commit/"+testSHA+"/x.txt"), 1)
 		assert.Empty(t, parseForgejoLinks("https://localhost:3030/alpha/repo/src/commit/"+testSHA+"/x.txt"))
 		assert.Empty(t, parseForgejoLinks("http://localhost:3031/alpha/repo/src/commit/"+testSHA+"/x.txt"))
 		assert.Empty(t, parseForgejoLinks("http://localhost:3030@evil.com/alpha/repo/src/commit/"+testSHA+"/x.txt"))

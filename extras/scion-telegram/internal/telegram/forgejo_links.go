@@ -36,7 +36,7 @@ const (
 )
 
 var (
-	forgejoLinkRe = regexp.MustCompile(`https?://(?:localhost|127\.0\.0\.1):3030/[^\s<>"'()\[\]]+`)
+	forgejoLinkRe = regexp.MustCompile(`https?://[A-Za-z0-9.-]+:3030/[^\s<>"'()\[\]]+`)
 	forgejoSlugRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	forgejoSHARe  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
@@ -81,8 +81,9 @@ func loadForgejoConfig(log *slog.Logger) *forgejoConfig {
 }
 
 // parseForgejoLinks extracts distinct valid commit-file links from text, at
-// most forgejoMaxLinks. Only scheme http, hosts localhost / 127.0.0.1 on port
-// 3030 and /src/commit/<40-hex>/ links are accepted.
+// most forgejoMaxLinks. Only scheme http, port 3030 and /src/commit/<40-hex>/
+// links are accepted. The host only marks a link (people open Forgejo under
+// different names): the file is always fetched from the configured base.
 func parseForgejoLinks(text string) []forgejoLink {
 	var out []forgejoLink
 	seen := map[forgejoLink]bool{}
@@ -103,7 +104,7 @@ func parseForgejoLinks(text string) []forgejoLink {
 
 func parseForgejoLink(raw string) (forgejoLink, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" || (u.Host != "localhost:3030" && u.Host != "127.0.0.1:3030") {
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Port() != "3030" {
 		return forgejoLink{}, false
 	}
 	// Segments are decoded one by one: org, repo, "src", "commit", sha, path...
