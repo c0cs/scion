@@ -193,15 +193,14 @@ func TestDMMirror_RefusesAnotherConversation(t *testing.T) {
 func TestDMMirror_WebMessageAndHistory(t *testing.T) {
 	f := dmMirrorSetup(t)
 	ctx := context.Background()
-	f.agent.CreatedBy, f.agent.OwnerID = f.user.ID, f.user.ID
-	require.NoError(t, f.s.UpdateAgent(ctx, f.agent))
+	grantProjectRole(t, f.s, f.user.ID, f.project.ID, "project-owner")
 	f.seed(t, "telegram-lead", time.Minute)
 	require.NoError(t, f.s.CreateMessage(ctx, &store.Message{ID: api.NewUUID(), ProjectID: f.project.ID,
 		Sender: "agent:" + f.agent.Slug, SenderID: f.agent.ID, Recipient: "user:" + f.user.Email, RecipientID: f.user.ID,
 		AgentID: f.agent.ID, Msg: "agent is idle", Type: messages.TypeStateChange, ConversationID: f.conv.ID, CreatedAt: time.Now()}))
 
 	path := "/api/v1/chat/conversations/" + url.PathEscape(f.conv.ExternalRef) + "/messages"
-	f.srv.SetDispatcher(&createAgentDispatcher{})
+	f.srv.SetDispatcher(&brokerMockDispatcher{})
 	rec := doRequestAsUser(t, f.srv, f.user, http.MethodPost, path, map[string]any{"content": "from the web"})
 	require.Less(t, rec.Code, 300, rec.Body.String())
 	require.Eventually(t, func() bool { return len(f.lead.got()) == 1 }, 5*time.Second, 20*time.Millisecond)
