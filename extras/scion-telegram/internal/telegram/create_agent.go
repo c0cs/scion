@@ -193,8 +193,13 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 	var name, template, task, agentRole string
 	var defTemplate, broker string
 	if mode == modeLead {
-		// Lead bot: only "<question>", the project's lead template, broker and role.
+		// Lead bot: "[template=<t>] <question>", a lead template of the project, its broker and role.
 		task = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), strings.Fields(text)[0]))
+		wanted, picked := "", false
+		if first := strings.Fields(task); len(first) > 0 && strings.HasPrefix(first[0], "template=") {
+			wanted, picked = strings.TrimPrefix(first[0], "template="), true
+			task = strings.TrimSpace(strings.TrimPrefix(task, first[0]))
+		}
 		if task == "" {
 			h.reply(chatID, leadNewUsage)
 			return
@@ -208,6 +213,12 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		if !ok {
 			h.reply(chatID, fmt.Sprintf("Project %s has no lead team.", projectSlug))
 			return
+		}
+		if picked {
+			if template, broker, ok = leadTemplateNamed(leadSpec, projectSlug, wanted); !ok {
+				h.reply(chatID, fmt.Sprintf("Template %q is not allowed in %s. Allowed: %s", wanted, projectSlug, strings.Join(leadTemplatesOf(leadSpec, projectSlug), ", ")))
+				return
+			}
 		}
 		agentRole = "full"
 		name = fmt.Sprintf("lead-%s", strconv.FormatInt(time.Now().Unix(), 36))
@@ -456,16 +467,33 @@ const (
 
 	// leadTemplatesEnv lists the lead template and runtime broker per project:
 	// "project=template:broker,project2=template2:broker2". Projects not
-	// listed have no lead team.
+	// listed have no lead team. Several entries of one project: the first is
+	// the default, the others can be picked with template=.
 	leadTemplatesEnv = "SCION_TELEGRAM_LEAD_TEMPLATES"
 
-	leadNewUsage = "Usage: /new <project> <question>"
+	leadNewUsage = "Usage: /new <project> [template=<template>] <question>"
 )
 
 // leadTemplateFor returns the lead template and runtime broker of a project.
 func leadTemplateFor(spec, project string) (template, broker string, ok bool) {
 	t, b := projectDefaults(spec, project)
 	return t, b, t != ""
+}
+
+// leadTemplateNamed returns the listed lead template of a project with this
+// exact name and its runtime broker.
+func leadTemplateNamed(spec, project, name string) (template, broker string, ok bool) {
+	for _, item := range strings.Split(spec, ",") {
+		k, v, found := strings.Cut(strings.TrimSpace(item), "=")
+		if !found || project == "" || !strings.EqualFold(strings.TrimSpace(k), project) {
+			continue
+		}
+		t, b, _ := strings.Cut(v, ":")
+		if t = strings.TrimSpace(t); t != "" && t == name {
+			return t, strings.TrimSpace(b), true
+		}
+	}
+	return "", "", false
 }
 
 // leadTemplatesOf returns every lead template listed for a project.

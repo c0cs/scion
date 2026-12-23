@@ -197,7 +197,7 @@ func TestNew_LeadModeStartsLeadOnly(t *testing.T) {
 	t.Setenv(newAgentDefaultsEnv, "alpha=worker:gpu")
 	h, _, hub, _ := newCreatingHandler(t)
 
-	h.HandleCommand(&TGMessage{Text: "/new alpha template=worker what is up", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	h.HandleCommand(&TGMessage{Text: "/new alpha what is up", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
 	c := waitCreation(t, hub)
 	assert.Equal(t, "lead", c.req.Template)
 	assert.Equal(t, "lead-broker", c.req.RuntimeBrokerID)
@@ -224,4 +224,34 @@ func TestNew_LeadModeFromHandlerConfig(t *testing.T) {
 	c := waitCreation(t, hub)
 	assert.Equal(t, "lead", c.req.Template)
 	assert.Equal(t, "full", c.req.AgentRole)
+}
+
+func TestNew_LeadModePicksAllowedTemplate(t *testing.T) {
+	const spec = "beta=other:p,alpha=lead-codex:lead-broker,alpha=lead-claude:claude-broker"
+	dm := func(h *CommandHandler, text string) {
+		h.HandleCommand(&TGMessage{Text: text, Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	}
+	for text, want := range map[string][3]string{
+		"/new alpha question":                                  {"lead-codex", "lead-broker", "question"},
+		"/new alpha template=lead-claude go on\nsecond  line":  {"lead-claude", "claude-broker", "go on\nsecond  line"},
+		"/new alpha template=lead-codex question":              {"lead-codex", "lead-broker", "question"},
+		"/new alpha explain template=lead-claude to me please": {"lead-codex", "lead-broker", "explain template=lead-claude to me please"},
+	} {
+		h, _, hub, _ := newCreatingHandler(t)
+		h.mode, h.leadTemplates = modeLead, spec
+		dm(h, text)
+		c := waitCreation(t, hub)
+		assert.Equal(t, want[0], c.req.Template, text)
+		assert.Equal(t, want[1], c.req.RuntimeBrokerID, text)
+		assert.Equal(t, want[2], c.req.Task, text)
+		assert.Equal(t, "full", c.req.AgentRole, text)
+	}
+	for _, text := range []string{"/new alpha template=worker x", "/new alpha template=other x", "/new alpha template= x", "/new alpha template=lead-claude"} {
+		h, _, hub, _ := newCreatingHandler(t)
+		h.mode, h.leadTemplates = modeLead, spec
+		dm(h, text)
+		time.Sleep(50 * time.Millisecond)
+		assert.Len(t, hub.created, 0, text)
+	}
+	assert.Equal(t, []string{"lead-codex", "lead-claude"}, leadTemplatesOf(spec, "alpha"))
 }
