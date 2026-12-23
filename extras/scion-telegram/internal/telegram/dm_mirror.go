@@ -81,5 +81,10 @@ func (b *TelegramBrokerV2) publishDMMirror(ctx context.Context, api *TelegramAPI
 		return fmt.Errorf("send mirrored message: %w", err)
 	}
 	b.rememberDMTarget(mapping.TelegramUserID, projectID, slug)
+	// Local feature: Forgejo commit-file links of the agent's project go out as documents after the text.
+	if b.forgejo != nil && fromAgent {
+		docs := b.collectForgejoDocs(ctx, b.forgejo, msg.Msg, projectID, b.resolveProjectSlug(ctx, store, projectID))
+		b.sendForgejoDocs(ctx, api, []int64{chatID}, docs, nil)
+	}
 	return nil
 }

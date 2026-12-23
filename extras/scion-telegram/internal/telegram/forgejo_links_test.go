@@ -15,7 +15,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -374,4 +376,35 @@ func TestForgejo_ThreadOptionPassed(t *testing.T) {
 	require.Len(t, docs, 1)
 	assert.Equal(t, "77", docs[0].threadID)
 	assert.Equal(t, "-300", docs[0].chatID)
+}
+
+func TestForgejo_DMMirrorSendsFile(t *testing.T) {
+	fj := newFakeForgejo(t)
+	fj.files["alpha/repo/a.csv"] = []byte("1;2")
+	b, tg := newForgejoTestBroker(t, fj)
+	hub := newFakeHubClient()
+	b.hubClient, b.gen.hubClient = hub, hub
+	principal := linkTestUser(t, b.store, 456, "alice@example.com")
+	hub.userProjects = map[string][]ProjectOption{principal: {{ID: "proj-1", Slug: "alpha"}}}
+	mirror := func(user, sender, recipient, text string) {
+		require.NoError(t, b.Publish(context.Background(), eventbus.TopicUserMirror("proj-1", user), &messages.StructuredMessage{
+			Sender: sender, Recipient: recipient, Msg: text, Type: messages.TypeInstruction, Timestamp: time.Now().Format(time.RFC3339Nano)}))
+	}
+	link := commitLink("alpha", "repo", "a.csv")
+
+	mirror("scion-456", "agent:coder", "user:Alice", "done: "+link)
+	docs, texts := tg.snapshot()
+	require.Len(t, texts, 1, "the text is still sent")
+	require.Len(t, docs, 1)
+	assert.Equal(t, "456", docs[0].chatID, "only the private chat of the topic user")
+	assert.Equal(t, "a.csv", docs[0].filename)
+	assert.Equal(t, "1;2", string(docs[0].data))
+
+	// The user's own message and an unlinked user fetch nothing; a file of another project is refused.
+	mirror("scion-456", "user:Alice", "agent:coder", "see "+link)
+	mirror("someone-else", "agent:coder", "user:Bob", "done: "+link)
+	mirror("scion-456", "agent:coder", "user:Alice", "other: "+commitLink("beta", "repo", "a.csv"))
+	docs, _ = tg.snapshot()
+	assert.Len(t, docs, 1)
+	assert.Len(t, fj.requests(), 1)
 }

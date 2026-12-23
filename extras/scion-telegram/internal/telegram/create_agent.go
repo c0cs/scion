@@ -195,7 +195,13 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 	if mode == modeLead {
 		// Lead bot: "[template=<t>] <question>", a lead template of the project, its broker and role.
 		task = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), strings.Fields(text)[0]))
-		wanted, picked := "", false
+		// The main bot's form "/new <project> <name> template=<t> ..." is
+		// accepted too: the word before template= stays in the question.
+		before, wanted, picked := "", "", false
+		if words := strings.Fields(task); len(words) > 1 && !strings.HasPrefix(words[0], "template=") && strings.HasPrefix(words[1], "template=") {
+			before = words[0] + " "
+			task = strings.TrimSpace(strings.TrimPrefix(task, words[0]))
+		}
 		if first := strings.Fields(task); len(first) > 0 && strings.HasPrefix(first[0], "template=") {
 			wanted, picked = strings.TrimPrefix(first[0], "template="), true
 			task = strings.TrimSpace(strings.TrimPrefix(task, first[0]))
@@ -204,6 +210,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 			h.reply(chatID, leadNewUsage)
 			return
 		}
+		task = before + task
 		if groupTemplateFor(os.Getenv(groupTemplatesEnv), projectSlug, projectID) != "" && isGroupChat(chatID) {
 			h.reply(chatID, groupTemplateHint)
 			return

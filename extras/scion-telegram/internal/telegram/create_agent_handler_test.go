@@ -235,7 +235,8 @@ func TestNew_LeadModePicksAllowedTemplate(t *testing.T) {
 		"/new alpha question":                                  {"lead-codex", "lead-broker", "question"},
 		"/new alpha template=lead-claude go on\nsecond  line":  {"lead-claude", "claude-broker", "go on\nsecond  line"},
 		"/new alpha template=lead-codex question":              {"lead-codex", "lead-broker", "question"},
-		"/new alpha explain template=lead-claude to me please": {"lead-codex", "lead-broker", "explain template=lead-claude to me please"},
+		"/new alpha please explain template=lead-claude to me": {"lead-codex", "lead-broker", "please explain template=lead-claude to me"},
+		"/new alpha probe template=lead-claude go on\nline":    {"lead-claude", "claude-broker", "probe go on\nline"},
 	} {
 		h, _, hub, _ := newCreatingHandler(t)
 		h.mode, h.leadTemplates = modeLead, spec
@@ -246,7 +247,8 @@ func TestNew_LeadModePicksAllowedTemplate(t *testing.T) {
 		assert.Equal(t, want[2], c.req.Task, text)
 		assert.Equal(t, "full", c.req.AgentRole, text)
 	}
-	for _, text := range []string{"/new alpha template=worker x", "/new alpha template=other x", "/new alpha template= x", "/new alpha template=lead-claude"} {
+	for _, text := range []string{"/new alpha template=worker x", "/new alpha template=other x", "/new alpha template= x", "/new alpha template=lead-claude",
+		"/new alpha probe template=worker x", "/new alpha probe template= x", "/new alpha probe template=lead-claude"} {
 		h, _, hub, _ := newCreatingHandler(t)
 		h.mode, h.leadTemplates = modeLead, spec
 		dm(h, text)
