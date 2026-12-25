@@ -70,6 +70,7 @@ type pendingNewChoice struct {
 	name, task    string
 	defaultBroker string
 	mode          string
+	leadSpec      string
 	claude, codex string
 	replyTo       int64
 }
@@ -166,7 +167,7 @@ func (h *CommandHandler) templateSettings(template, defaultBroker, mode string) 
 
 // askNewModel sends the model question when template has a twin. It returns
 // true when it did, so /new must not create yet.
-func (h *CommandHandler) askNewModel(msg *TGMessage, template, projectID, projectSlug, name, task, defaultBroker, mode string) bool {
+func (h *CommandHandler) askNewModel(msg *TGMessage, template, projectID, projectSlug, name, task, defaultBroker, mode, leadSpec string) bool {
 	chatID := msg.Chat.ID
 	if msg.From == nil {
 		return false
@@ -178,10 +179,13 @@ func (h *CommandHandler) askNewModel(msg *TGMessage, template, projectID, projec
 	if !ok {
 		return false
 	}
+	if mode == modeMain && (isLeadTemplate(leadSpec, claude) || isLeadTemplate(leadSpec, codex)) {
+		return false
+	}
 	id := h.newChoice.add(&pendingNewChoice{
 		chatID: chatID, threadID: msg.MessageThreadID, userID: msg.From.ID, replyTo: msg.MessageID,
 		projectID: projectID, projectSlug: projectSlug, name: name, task: task,
-		defaultBroker: defaultBroker, mode: mode, claude: claude, codex: codex,
+		defaultBroker: defaultBroker, mode: mode, leadSpec: leadSpec, claude: claude, codex: codex,
 	})
 	kb := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{
 		{Text: "1. Claude", CallbackData: newChoicePrefix + id + ":1"},
@@ -216,8 +220,9 @@ func (h *CommandHandler) handleNewChoice(ctx context.Context, cb *CallbackQuery)
 	chatID, msgID := cb.Message.Chat.ID, cb.Message.MessageID
 	p := h.newChoice.peek(parts[0])
 	if p == nil || (parts[1] != "1" && parts[1] != "2") {
+		// Do not edit the message: a fast second press must not overwrite
+		// the "Model: ..." text of the first.
 		answer(newChoiceExpiry, false)
-		_, _ = h.api.EditMessageText(ctx, chatID, msgID, "Which model? (expired)", "", &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{}})
 		return
 	}
 	if cb.From.ID != p.userID {
@@ -233,6 +238,17 @@ func (h *CommandHandler) handleNewChoice(ctx context.Context, cb *CallbackQuery)
 		template, label = p.codex, "Codex"
 	}
 	answer("", false)
+	if isGroupChat(p.chatID) {
+		link, err := h.store.GetGroupLink(ctx, p.chatID)
+		if err != nil || link == nil || link.ProjectID != p.projectID {
+			h.reply(p.chatID, newChoiceExpiry)
+			return
+		}
+	}
+	if p.mode == modeMain && isLeadTemplate(p.leadSpec, template) {
+		h.reply(p.chatID, "Lead agents start in the lead bot.")
+		return
+	}
 	if _, err := h.api.EditMessageText(ctx, chatID, msgID, "Model: "+label, "", &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{}}); err != nil {
 		h.log.Warn("Failed to edit model question", "error", err)
 	}

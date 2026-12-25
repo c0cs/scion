@@ -249,7 +249,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 			h.reply(chatID, "Lead agents start in the lead bot.")
 			return
 		}
-		if explicit == "" && template == defTemplate && h.askNewModel(msg, template, projectID, projectSlug, name, task, broker, mode) {
+		if explicit == "" && template == defTemplate && h.askNewModel(msg, template, projectID, projectSlug, name, task, broker, mode, leadSpec) {
 			return
 		}
 		agentRole, broker = h.templateSettings(template, broker, mode)

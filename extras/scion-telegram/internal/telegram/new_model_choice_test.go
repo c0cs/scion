@@ -158,8 +158,50 @@ func TestNewChoice_ExpiredChoice(t *testing.T) {
 	noCreation(t, hub)
 	tg.mu.Lock()
 	assert.Equal(t, "This choice expired, send /new again.", tg.answeredCallbacks[0].Text)
-	require.Len(t, tg.editedTexts, 1)
+	assert.Empty(t, tg.editedTexts, "an expired press must not edit the message")
 	tg.mu.Unlock()
+}
+
+func TestNewChoice_LeadTemplateInPairAsksNothing(t *testing.T) {
+	t.Setenv(modeEnv, modeMain)
+	t.Setenv(leadTemplatesEnv, "alpha=lead-x:b")
+	t.Setenv(newAgentDefaultsEnv, "alpha=worker")
+	h, tg, hub, _ := newCreatingHandler(t)
+	h.newChoice.pairs = "worker=lead-x"
+	h.HandleCommand(newDM("/new alpha bug do it"))
+	assert.Equal(t, "worker", waitCreation(t, hub).req.Template)
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	for _, m := range tg.sentMessages {
+		assert.Nil(t, m.ReplyMarkup)
+	}
+}
+
+func TestNewChoice_ForgedLeadSideRefused(t *testing.T) {
+	h, tg, hub, _ := newCreatingHandler(t)
+	id := h.newChoice.add(&pendingNewChoice{chatID: 456, userID: 456, projectID: "proj-1", projectSlug: "alpha",
+		name: "bug", task: "x", mode: modeMain, leadSpec: "alpha=lead-x:b", claude: "worker", codex: "lead-x"})
+	h.handleNewChoice(context.Background(), &CallbackQuery{ID: "cb", From: &TGUser{ID: 456}, Data: newChoicePrefix + id + ":2",
+		Message: &TGMessage{MessageID: 9, Chat: TGChat{ID: 456, Type: "private"}}})
+	noCreation(t, hub)
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	require.NotEmpty(t, tg.sentMessages)
+	assert.Equal(t, "Lead agents start in the lead bot.", tg.sentMessages[len(tg.sentMessages)-1].Text)
+}
+
+func TestNewChoice_GroupLinkChangedExpires(t *testing.T) {
+	h, tg, hub, _ := newCreatingHandler(t)
+	ctx := context.Background()
+	require.NoError(t, h.store.SaveGroupLink(ctx, &GroupLink{ChatID: -200, ProjectID: "proj-2", ProjectSlug: "beta", LinkedAt: time.Now().UTC(), Active: true}))
+	id := h.newChoice.add(&pendingNewChoice{chatID: -200, userID: 456, projectID: "proj-1", projectSlug: "alpha",
+		name: "bug", task: "x", mode: modeMain, claude: "a", codex: "b"})
+	h.handleNewChoice(ctx, &CallbackQuery{ID: "cb", From: &TGUser{ID: 456}, Data: newChoicePrefix + id + ":1",
+		Message: &TGMessage{MessageID: 9, Chat: TGChat{ID: -200, Type: "supergroup"}}})
+	noCreation(t, hub)
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	assert.Equal(t, "This choice expired, send /new again.", tg.sentMessages[len(tg.sentMessages)-1].Text)
 }
 
 func TestNewChoice_ExplicitTemplateAsksNothing(t *testing.T) {
