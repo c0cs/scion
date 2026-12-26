@@ -38,20 +38,21 @@ type fakeKeyBroker struct {
 
 	calls      []keyBrokerCall
 	keys       string // JSON for GET /v1/person-keys
-	putStatus  int
-	statusFor  int // forced status for all calls when non-zero
+	statusFor  int    // forced status for all calls when non-zero
 	device     string
-	deviceDone bool // GET now reports openai ready
+	link       string // JSON for POST /v1/person-keys/link; empty = 404
+	deviceDone bool   // GET now reports openai ready
 }
 
 func newFakeKeyBroker(t *testing.T) *fakeKeyBroker {
-	d := &fakeKeyBroker{keys: `[{"provider":"anthropic","kind":"setup_token","state":"ready"}]`, putStatus: 204,
+	d := &fakeKeyBroker{keys: `[{"provider":"anthropic","kind":"setup_token","state":"ready"}]`,
+		link:   `{"url":"https://bot.example/own-key#tok","expires_in":600}`,
 		device: `{"verification_url":"https://auth.example/device","user_code":"ABCD-1234","expires_in":600}`}
 	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		d.mu.Lock()
 		d.calls = append(d.calls, keyBrokerCall{r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get(defaultKeysPersonHeader), string(b)})
-		forced, put, keys, done := d.statusFor, d.putStatus, d.keys, d.deviceDone
+		forced, keys, done := d.statusFor, d.keys, d.deviceDone
 		d.mu.Unlock()
 		if forced != 0 {
 			w.WriteHeader(forced)
@@ -63,8 +64,12 @@ func newFakeKeyBroker(t *testing.T) *fakeKeyBroker {
 				keys = `[{"provider":"openai","kind":"device","state":"ready"}]`
 			}
 			w.Write([]byte(keys))
-		case r.Method == "PUT":
-			w.WriteHeader(put)
+		case r.URL.Path == "/v1/person-keys/link":
+			if d.link == "" {
+				w.WriteHeader(404)
+				return
+			}
+			w.Write([]byte(d.link))
 		case r.Method == "POST":
 			w.Write([]byte(d.device))
 		case r.Method == "DELETE":
@@ -108,8 +113,7 @@ func TestKey_Status(t *testing.T) {
 	h, tg := keyTestHandler(t, kb)
 	require.True(t, h.HandleCommand(dm("/key")))
 	txt := lastText(t, tg)
-	assert.Contains(t, txt, "Claude: subscription connected. ChatGPT: not connected.")
-	assert.Contains(t, txt, "/key chatgpt")
+	assert.Contains(t, txt, "Claude: connected. ChatGPT / OpenAI: not connected.")
 	c := kb.callList()[0]
 	assert.Equal(t, "GET", c.method)
 	assert.Equal(t, "/v1/person-keys", c.path)
@@ -129,9 +133,8 @@ func TestKey_Group(t *testing.T) {
 	m := dm("/key claude")
 	m.Chat = TGChat{ID: -100, Type: "group"}
 	require.True(t, h.HandleCommand(m))
-	assert.Equal(t, "Connecting a subscription works only in a direct chat with the bot", lastText(t, tg))
+	assert.Equal(t, keyGroupRefusal, lastText(t, tg))
 	assert.Empty(t, kb.callList())
-	assert.False(t, h.keys.takePending(42, -100))
 }
 
 func TestKey_Unregistered(t *testing.T) {
@@ -145,63 +148,37 @@ func TestKey_Unregistered(t *testing.T) {
 	assert.Empty(t, kb.callList())
 }
 
-func TestKey_Claude_TokenConsumed(t *testing.T) {
-	kb := newFakeKeyBroker(t)
-	h, tg := keyTestHandler(t, kb)
-	require.True(t, h.HandleCommand(dm("/key claude")))
-	assert.Contains(t, lastText(t, tg), "claude setup-token")
-
-	tokMsg := dm("sk-ant-oat01-SECRET")
-	require.True(t, h.HandleKeyInput(tokMsg), "token message must be consumed")
-	assert.Equal(t, "", tokMsg.Text)
-	assert.Equal(t, "Claude connected", lastText(t, tg))
-	tg.mu.Lock()
-	assert.Equal(t, []deleteMessageRequest{{ChatID: 42, MessageID: 7}}, tg.deletedMessages)
-	tg.mu.Unlock()
-	c := kb.callList()[0]
-	assert.Equal(t, "PUT", c.method)
-	assert.Equal(t, "/v1/person-keys/anthropic", c.path)
-	assert.Equal(t, "sk-ant-oat01-SECRET", c.body)
-	for _, s := range sentTexts(tg) {
-		assert.NotContains(t, s, "SECRET")
+func TestKey_LinkInsteadOfTokenInChat(t *testing.T) {
+	for _, cmd := range []string{"/key", "/key claude"} {
+		kb := newFakeKeyBroker(t)
+		h, tg := keyTestHandler(t, kb)
+		require.True(t, h.HandleCommand(dm(cmd)))
+		txt := lastText(t, tg)
+		assert.Contains(t, txt, "https://bot.example/own-key#tok")
+		assert.Contains(t, txt, "10 min")
+		calls := kb.callList()
+		require.Len(t, calls, 2)
+		assert.Equal(t, keyBrokerCall{"POST", "/v1/person-keys/link", "Bearer broker-secret", "ann@example.com", ""}, calls[1])
+		// The next message is an ordinary one: nothing waits for a token.
+		assert.False(t, h.HandleKeyInput(dm("hello")))
 	}
-	// The wait is single-use.
-	assert.False(t, h.HandleKeyInput(dm("hello")))
 }
 
-func TestKey_Claude_BadToken(t *testing.T) {
+func TestKey_NoPageKeepsStatusAndCommands(t *testing.T) {
 	kb := newFakeKeyBroker(t)
-	kb.putStatus = 400
+	kb.link = ""
 	h, tg := keyTestHandler(t, kb)
-	h.HandleCommand(dm("/key claude"))
-	require.True(t, h.HandleKeyInput(dm("junk")))
-	assert.Equal(t, "The token was not accepted", lastText(t, tg))
+	h.HandleCommand(dm("/key"))
+	assert.Contains(t, lastText(t, tg), "/key chatgpt")
 }
 
-func TestKey_Claude_SlashCancels(t *testing.T) {
-	kb := newFakeKeyBroker(t)
-	h, tg := keyTestHandler(t, kb)
-	h.HandleCommand(dm("/key claude"))
-	assert.False(t, h.HandleKeyInput(dm("/help")))
-	assert.False(t, h.HandleKeyInput(dm("plain text")), "after cancel plain text is ordinary")
-	// A token after cancel is not stored, but still intercepted.
-	assert.True(t, h.HandleKeyInput(dm("sk-ant-oat01-x")))
-	assert.Equal(t, keyLooksLikeKeyReply, lastText(t, tg))
-	assert.Empty(t, kb.callList())
-}
-
-func TestKey_Claude_Expires_TokenStillIntercepted(t *testing.T) {
-	kb := newFakeKeyBroker(t)
-	h, tg := keyTestHandler(t, kb)
-	h.keys.tokenWait = -time.Second
-	h.HandleCommand(dm("/key claude"))
-	m := dm("sk-ant-oat01-LEAK")
-	require.True(t, h.HandleKeyInput(m), "an expired wait must not let the token through")
-	assert.Equal(t, keyLooksLikeKeyReply, lastText(t, tg))
-	assert.Empty(t, kb.callList())
-	tg.mu.Lock()
-	assert.Len(t, tg.deletedMessages, 1)
-	tg.mu.Unlock()
+func TestKey_LooksLikeKey(t *testing.T) {
+	for _, s := range []string{"sk-ant-oat01-x", "sk-proj-abcDEF1234567890abcd", "my key:sk-abcdefghijklmnop1234", "\"sk-svcacct-AAAAAAAAAAAAAAAA\"", "/key claude sk-ant-api03-Z"} {
+		assert.True(t, looksLikeKey(s), s)
+	}
+	for _, s := range []string{"", "sk-", "task-2026-12-25-long-name-1234", "sk-learn", "risk-ASSESSMENT-2026-FINAL-REPORT", "sk-some-long-hyphenated-words"} {
+		assert.False(t, looksLikeKey(s), s)
+	}
 }
 
 func TestKey_TokenInGroupAndWithoutKeysConfigured(t *testing.T) {
@@ -211,7 +188,7 @@ func TestKey_TokenInGroupAndWithoutKeysConfigured(t *testing.T) {
 			kb = newFakeKeyBroker(t)
 		}
 		h, tg := keyTestHandler(t, kb)
-		m := dm("here sk-ant-oat01-LEAK")
+		m := dm("here sk-proj-LEAK1234567890abcdef")
 		m.Chat = TGChat{ID: -100, Type: "group"}
 		require.True(t, h.HandleKeyInput(m))
 		assert.Equal(t, keyLooksLikeKeyReply, lastText(t, tg))
@@ -222,19 +199,6 @@ func TestKey_TokenInGroupAndWithoutKeysConfigured(t *testing.T) {
 			assert.Empty(t, kb.callList())
 		}
 	}
-}
-
-func TestKey_InlineToken(t *testing.T) {
-	kb := newFakeKeyBroker(t)
-	h, tg := keyTestHandler(t, kb)
-	require.True(t, h.HandleKeyInput(dm("/key claude sk-ant-oat01-INLINE")))
-	assert.Equal(t, "Claude connected", lastText(t, tg))
-	c := kb.callList()[0]
-	assert.Equal(t, "PUT", c.method)
-	assert.Equal(t, "sk-ant-oat01-INLINE", c.body)
-	tg.mu.Lock()
-	assert.Len(t, tg.deletedMessages, 1)
-	tg.mu.Unlock()
 }
 
 func TestKey_DeleteFailureAsksManualDelete(t *testing.T) {
@@ -251,7 +215,7 @@ func TestKey_States(t *testing.T) {
 	keys := []personKey{{Provider: "anthropic", State: "pending"}, {Provider: "openai", State: "denied"}}
 	assert.Equal(t, "login not completed", keyStateText(keys, "anthropic"))
 	assert.Equal(t, "not connected", keyStateText(keys, "openai"))
-	assert.Equal(t, "subscription connected", keyStateText([]personKey{{Provider: "openai"}}, "openai"))
+	assert.Equal(t, "connected", keyStateText([]personKey{{Provider: "openai"}}, "openai"))
 }
 
 func TestKey_ChatGPT_Denied(t *testing.T) {
@@ -310,10 +274,10 @@ func TestKey_TokenNeverReachesAgentRouting(t *testing.T) {
 			if wait {
 				b.handleIncomingMessageV2(b.gen, dm("/key claude"))
 			}
-			m := dm("sk-ant-oat01-LEAK")
+			m := dm("sk-proj-LEAK1234567890abcdef")
 			if photo {
 				m.Text = ""
-				m.Caption = "sk-ant-oat01-LEAK"
+				m.Caption = "sk-proj-LEAK1234567890abcdef"
 				m.Photo = []PhotoSize{{FileID: "f"}}
 			}
 			before := len(sentTexts(tg))
@@ -325,25 +289,15 @@ func TestKey_TokenNeverReachesAgentRouting(t *testing.T) {
 			hub.mu.Unlock()
 			out := sentTexts(tg)[before:]
 			require.Len(t, out, 1, "wait=%v photo=%v", wait, photo)
-			if wait {
-				assert.Equal(t, "Claude connected", out[0])
-			} else {
-				assert.Equal(t, keyLooksLikeKeyReply, out[0])
+			assert.Equal(t, keyLooksLikeKeyReply, out[0])
+			for _, c := range kb.callList() {
+				assert.NotContains(t, c.body, "LEAK")
 			}
 			tg.mu.Lock()
 			assert.NotEmpty(t, tg.deletedMessages)
 			tg.mu.Unlock()
 		}
 	}
-}
-
-func TestKey_Claude_OtherUserNotConsumed(t *testing.T) {
-	kb := newFakeKeyBroker(t)
-	h, _ := keyTestHandler(t, kb)
-	h.HandleCommand(dm("/key claude"))
-	other := dm("hi")
-	other.From = &TGUser{ID: 43}
-	assert.False(t, h.HandleKeyInput(other))
 }
 
 func TestKey_Off(t *testing.T) {
@@ -427,4 +381,22 @@ func TestKeyBroker_PersonHeaderIsConfigurable(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ann@example.com", got.Get("X-Custom-Person"))
 	assert.Empty(t, got.Get(defaultKeysPersonHeader))
+}
+
+func TestKey_InReplyOrQuoteIsBlanked(t *testing.T) {
+	h, tg := keyTestHandler(t, nil)
+	const key = "sk-proj-LEAK1234567890abcdef"
+	for _, m := range []*TGMessage{
+		{ReplyToMessage: &TGMessage{Text: "use " + key, From: &TGUser{ID: 43}}, Quote: &TGTextQuote{Text: "LEAK1234567890abcdef"}},
+		{ReplyToMessage: &TGMessage{Caption: key, From: &TGUser{ID: 43}}},
+		{Quote: &TGTextQuote{Text: key}},
+	} {
+		m.MessageID, m.Text, m.Chat, m.From = 8, "@agent look", TGChat{ID: -100, Type: "group"}, &TGUser{ID: 42}
+		assert.False(t, h.HandleKeyInput(m), "the message itself is ordinary")
+		assert.Equal(t, "@agent look", m.Text)
+		ctx := formatReplyContext(m, nil)
+		assert.Contains(t, ctx, keyRemoved)
+		assert.NotContains(t, ctx, "LEAK")
+	}
+	assert.Empty(t, sentTexts(tg))
 }

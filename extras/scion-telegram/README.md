@@ -269,18 +269,17 @@ plugins:
 
 In standalone mode the same setting is read from `TELEGRAM_PROJECT_NOTIFY_STATUSES`.
 
-### Connecting a Personal Subscription (`/key`)
+### Connecting a Personal Key (`/key`)
 
-In a direct chat with the bot, a registered user can connect their own Claude or ChatGPT subscription through a key broker service (requires `keys_url` and `keys_token_file`). Each request carries `Authorization: Bearer <broker token>` and the linked Scion user's e-mail in the header named by `keys_person_header` (default `X-Person-Email`).
+In a direct chat with the bot, a registered user can connect their own model key through a key broker service (requires `keys_url` and `keys_token_file`). Each request carries `Authorization: Bearer <broker token>` and the linked Scion user's e-mail in the header named by `keys_person_header` (default `X-Person-Email`).
 
 | Command | Effect |
 |---|---|
-| `/key` | Shows which subscriptions are connected |
+| `/key`, `/key claude` | Shows what is connected and a short-lived personal link (`POST /v1/person-keys/link` of the broker) to a page where the user saves or removes the key. The key never passes through Telegram. If the broker has no page (404), only the state is shown |
 | `/key chatgpt` | Starts the ChatGPT device login: the bot sends a link and code, then reports when the login completes |
-| `/key claude` | Asks for the output of `claude setup-token` in the next message (within 10 minutes). The message is deleted at once and never forwarded to agents; any `/` command cancels the wait |
-| `/key off claude`, `/key off chatgpt` | Disconnects the subscription |
+| `/key off claude`, `/key off chatgpt` | Removes the key or subscription of Anthropic or OpenAI |
 
-In groups `/key` is refused. Any message containing `sk-ant-` is deleted in every chat and never forwarded to agents (with a wait active, or as `/key claude sk-ant-…` in a direct chat, it is stored as the Claude key).
+In groups `/key` is refused. A message or caption that contains a provider key (`sk-ant-…`, `sk-…`) is deleted in every chat and never stored or forwarded to agents. A key in a replied-to or quoted message is blanked before the reply context reaches the agent.
 
 ## Troubleshooting
 
@@ -363,7 +362,7 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 | `mode` | No | — | `/new` bot mode: `main` refuses lead templates and never requests the `full` role; `lead` only starts the project's lead agent (`/new <project> <question>`) with the `full` role. Unset keeps the generic `/new`. Falls back to `SCION_TELEGRAM_MODE` |
 | `lead_templates` | No | — | Lead template and runtime broker per project, as `project=template:broker` pairs separated by commas. Used by `mode` `main` and `lead`. Falls back to `SCION_TELEGRAM_LEAD_TEMPLATES` |
 | `template_brokers` | No | — | Runtime broker per template for `/new`, as `template=broker` pairs separated by commas (see `SCION_TELEGRAM_TEMPLATE_BROKERS`) |
-| `keys_url` | No | — | Base URL of the key broker (e.g. `http://127.0.0.1:19423`). With `keys_token_file` it enables `/key`; otherwise `/key` answers that the feature is unavailable. See [Connecting a Personal Subscription](#connecting-a-personal-subscription-key) |
+| `keys_url` | No | — | Base URL of the key broker (e.g. `http://127.0.0.1:19423`). With `keys_token_file` it enables `/key`; otherwise `/key` answers that the feature is unavailable. See [Connecting a Personal Key](#connecting-a-personal-key-key) |
 | `keys_token_file` | No | — | Path to the file holding the key-broker bearer token. Both keys fall back to the env vars `SCION_TELEGRAM_KEYS_URL` and `SCION_TELEGRAM_KEYS_TOKEN_FILE` when empty (config wins) |
 | `keys_person_header` | No | `X-Person-Email` | Name of the request header that carries the linked user's email to the key broker |
 | `api_base_url` | No | — | Override Telegram API base URL (for testing) |
