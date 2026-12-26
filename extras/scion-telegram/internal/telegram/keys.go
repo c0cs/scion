@@ -21,14 +21,14 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strconv"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Plugin config keys of the /key command (connecting a person's own
-// subscription through a key broker service), with environment fallbacks.
+// Plugin config keys of the /key command (connecting a person's own model
+// key through a key broker service), with environment fallbacks.
 const (
 	envKeysURL             = "SCION_TELEGRAM_KEYS_URL"
 	envKeysTokenFile       = "SCION_TELEGRAM_KEYS_TOKEN_FILE"
@@ -42,16 +42,15 @@ const (
 
 const (
 	keyMaxExpiresIn  = 1800
-	keyTokenWait     = 10 * time.Minute
 	keyPollInterval  = 10 * time.Second
-	keyUnavailable   = "Connecting a subscription is unavailable right now."
-	keyGroupRefusal  = "Connecting a subscription works only in a direct chat with the bot"
-	keyHint          = "Commands: /key claude, /key chatgpt, /key off claude, /key off chatgpt."
+	keyUnavailable   = "Connecting your own key is unavailable right now."
+	keyGroupRefusal  = "Connecting your own key works only in a direct chat with the bot"
+	keyHint          = "Commands: /key, /key chatgpt, /key off claude, /key off chatgpt."
 	keyGenericFailed = "That did not work, please try again later."
 )
 
 // keyBroker talks to the trusted key-broker API and keeps the
-// per-user state of /key (pending Claude token, running ChatGPT login).
+// per-user state of /key (running ChatGPT login).
 type keyBroker struct {
 	baseURL   string
 	tokenFile string
@@ -59,20 +58,13 @@ type keyBroker struct {
 	personHeader string
 	client       *http.Client
 
-	tokenWait    time.Duration
 	pollInterval time.Duration
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu      sync.Mutex
-	pending map[int64]keyPending // telegram user ID -> awaited Claude token
-	flows   map[int64]struct{}   // telegram user IDs with a running ChatGPT login
-}
-
-type keyPending struct {
-	chatID  int64
-	expires time.Time
+	mu    sync.Mutex
+	flows map[int64]struct{} // telegram user IDs with a running ChatGPT login
 }
 
 func newKeyBroker(baseURL, tokenFile, personHeader string) *keyBroker {
@@ -87,9 +79,7 @@ func newKeyBroker(baseURL, tokenFile, personHeader string) *keyBroker {
 		tokenFile:    tokenFile,
 		personHeader: personHeader,
 		client:       &http.Client{Timeout: 15 * time.Second},
-		tokenWait:    keyTokenWait,
 		pollInterval: keyPollInterval,
-		pending:      map[int64]keyPending{},
 		flows:        map[int64]struct{}{},
 	}
 }
@@ -105,6 +95,11 @@ type personKey struct {
 	Provider string `json:"provider"`
 	Kind     string `json:"kind"`
 	State    string `json:"state"`
+}
+
+type keyLink struct {
+	URL       string `json:"url"`
+	ExpiresIn int    `json:"expires_in"`
 }
 
 type deviceLogin struct {
@@ -153,11 +148,28 @@ func (k *keyBroker) list(ctx context.Context, email string) ([]personKey, int, e
 	return keys, st, nil
 }
 
+// link asks the broker for a short-lived page on which the person enters the
+// key, so that the key never passes through Telegram.
+func (k *keyBroker) link(ctx context.Context, email string) (keyLink, int, error) {
+	var l keyLink
+	st, b, err := k.call(ctx, http.MethodPost, "/v1/person-keys/link", email, "")
+	if err != nil || st != http.StatusOK {
+		return l, st, err
+	}
+	if err := json.Unmarshal(b, &l); err != nil {
+		return l, st, err
+	}
+	if !strings.HasPrefix(l.URL, "https://") || l.ExpiresIn <= 0 {
+		return l, st, fmt.Errorf("bad key link response")
+	}
+	return l, st, nil
+}
+
 // keyRefusalText maps a broker status to a user-facing sentence.
 func keyRefusalText(status int) string {
 	switch status {
 	case http.StatusForbidden:
-		return "Connecting a subscription is not available for your account."
+		return "This is not available for your account."
 	case http.StatusNotFound:
 		return "You are not in the list of users of this assistant. Ask an administrator."
 	}
@@ -171,9 +183,11 @@ func keyStateText(keys []personKey, provider string) string {
 		}
 		switch k.State {
 		case "", "ready":
-			return "subscription connected"
+			return "connected"
 		case "pending":
 			return "login not completed"
+		case "unreadable":
+			return "the saved key cannot be read, please save it again"
 		}
 		return "not connected"
 	}
@@ -203,21 +217,26 @@ func (h *CommandHandler) handleKey(msg *TGMessage) {
 	fields := strings.Fields(msg.Text)
 	args := fields[1:]
 	k := h.keys
-	k.clearPending(uid)
 
 	switch {
-	case len(args) == 0:
+	case len(args) == 0 || (strings.EqualFold(args[0], "claude") && len(args) == 1):
 		keys, st, err := k.list(ctx, email)
 		if err != nil || st != http.StatusOK {
 			h.keyFail(chatID, st, err)
 			return
 		}
-		h.reply(chatID, fmt.Sprintf("Claude: %s. ChatGPT: %s.\n%s",
-			keyStateText(keys, "anthropic"), keyStateText(keys, "openai"), keyHint))
-	case strings.EqualFold(args[0], "claude") && len(args) == 1:
-		k.setPending(uid, chatID)
-		h.reply(chatID, "Run claude setup-token on your computer and send the token in your next message within 10 minutes. "+
-			"I will delete the message with the token right away. The token passes through Telegram, so use it only for this connection.")
+		status := fmt.Sprintf("Claude: %s. ChatGPT / OpenAI: %s.", keyStateText(keys, "anthropic"), keyStateText(keys, "openai"))
+		l, st, err := k.link(ctx, email)
+		if st == http.StatusNotFound && err == nil { // the broker has no key page
+			h.reply(chatID, status+"\n"+keyHint)
+			return
+		}
+		if err != nil || st != http.StatusOK {
+			h.keyFail(chatID, st, err)
+			return
+		}
+		h.reply(chatID, fmt.Sprintf("%s\nOpen this page to save or remove your key: %s\nThe link is only for you and is valid for %d min. Do not send the key here.",
+			status, l.URL, (l.ExpiresIn+59)/60))
 	case strings.EqualFold(args[0], "chatgpt") && len(args) == 1:
 		h.startChatGPT(ctx, chatID, uid, email)
 	case strings.EqualFold(args[0], "off") && len(args) == 2:
@@ -328,99 +347,55 @@ func (h *CommandHandler) startChatGPT(ctx context.Context, chatID, uid int64, em
 	}()
 }
 
-func (k *keyBroker) setPending(uid, chatID int64) {
-	k.mu.Lock()
-	k.pending[uid] = keyPending{chatID: chatID, expires: time.Now().Add(k.tokenWait)}
-	k.mu.Unlock()
-}
-
-func (k *keyBroker) clearPending(uid int64) {
-	k.mu.Lock()
-	delete(k.pending, uid)
-	k.mu.Unlock()
-}
-
-// takePending reports whether the user awaits a Claude token in this chat
-// and clears the wait.
-func (k *keyBroker) takePending(uid, chatID int64) bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	p, ok := k.pending[uid]
-	if !ok {
-		return false
-	}
-	delete(k.pending, uid)
-	return p.chatID == chatID && time.Now().Before(p.expires)
-}
-
 const (
-	keyLooksLikeKeyReply = "This looks like a key. The message was deleted. To connect a subscription, send /key claude in a direct chat and send the key in your next message."
-	keyDeleteFailed      = "Could not delete the message with the key, please delete it yourself."
+	keyLooksLikeKeyReply = "This looks like a key. The message was deleted. Keys are never accepted in the chat: send /key in a direct chat and enter the key on the page that opens. If others could see the message, replace the key with a new one."
+	keyRemoved           = "[message with a key]"
+	keyDeleteFailed      = "This looks like a key and I could not delete the message. Please delete it yourself and replace the key with a new one."
 )
 
-// looksLikeKey reports whether text contains an Anthropic token.
-func looksLikeKey(text string) bool { return strings.Contains(text, "sk-ant-") }
+// keyPattern finds provider API keys: "sk-" at the start of a word and at
+// least 16 key characters after it.
+var keyPattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9])sk-([A-Za-z0-9_-]{16,})`)
 
-// inlineKeyToken returns the token of "/key claude <token>".
-func inlineKeyToken(text string) (string, bool) {
-	f := strings.Fields(text)
-	if len(f) < 3 || !strings.EqualFold(f[1], "claude") {
-		return "", false
+// looksLikeKey reports whether text contains a model provider key: any
+// "sk-ant-" token, or an "sk-" token with a digit or an upper-case letter
+// (which tells keys from hyphenated words).
+func looksLikeKey(text string) bool {
+	if strings.Contains(text, "sk-ant-") {
+		return true
 	}
-	cmd := f[0]
-	if i := strings.Index(cmd, "@"); i != -1 {
-		cmd = cmd[:i]
+	for _, m := range keyPattern.FindAllStringSubmatch(text, -1) {
+		if strings.ContainsAny(m[1], "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+			return true
+		}
 	}
-	if cmd != "/key" || !looksLikeKey(f[2]) {
-		return "", false
-	}
-	return f[2], true
+	return false
 }
 
 // HandleKeyInput runs before command and agent routing, in every chat. A
-// message that contains an Anthropic token is always intercepted: deleted and
-// never passed on. In a private chat it is stored as the person's Claude key
-// when a /key claude wait is active or the message is "/key claude <token>".
-// Otherwise a "/" message cancels a pending wait (and is not consumed).
+// message that contains a model provider key is deleted and never passed on,
+// stored or logged. A key in the replied-to or quoted message is only blanked:
+// the new message is ordinary, but the quote would carry the key to the agent.
 func (h *CommandHandler) HandleKeyInput(msg *TGMessage) bool {
-	if msg == nil || msg.From == nil {
+	if msg == nil {
 		return false
 	}
-	uid := msg.From.ID
+	if r := msg.ReplyToMessage; r != nil {
+		if looksLikeKey(r.Text) {
+			r.Text = keyRemoved
+		}
+		if looksLikeKey(r.Caption) {
+			r.Caption = keyRemoved
+		}
+	}
+	// A quote may hold only a part of the key, so it goes with the original.
+	if msg.Quote != nil && (looksLikeKey(msg.Quote.Text) || (msg.ReplyToMessage != nil && (msg.ReplyToMessage.Text == keyRemoved || msg.ReplyToMessage.Caption == keyRemoved))) {
+		msg.Quote.Text = keyRemoved
+	}
+	if msg.From == nil || !(looksLikeKey(msg.Text) || looksLikeKey(msg.Caption)) {
+		return false
+	}
 	chatID := msg.Chat.ID
-	if !looksLikeKey(msg.Text) {
-		if h.keys == nil {
-			return false
-		}
-		if strings.HasPrefix(msg.Text, "/") {
-			h.keys.clearPending(uid)
-			return false
-		}
-		if isGroupChat(chatID) || !h.keys.takePending(uid, chatID) {
-			return false
-		}
-		h.consumeToken(msg, strings.TrimSpace(msg.Text))
-		return true
-	}
-
-	token := strings.TrimSpace(msg.Text)
-	waiting := false
-	if h.keys != nil {
-		if isGroupChat(chatID) {
-			// A wait in another chat is not consumed here.
-		} else if h.keys.takePending(uid, chatID) {
-			waiting = true
-		} else if t, ok := inlineKeyToken(msg.Text); ok {
-			token, waiting = t, true
-		}
-		if strings.HasPrefix(msg.Text, "/") {
-			h.keys.clearPending(uid)
-		}
-	}
-	if waiting {
-		h.consumeToken(msg, token)
-		return true
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	deleted := h.api.DeleteMessage(ctx, chatID, msg.MessageID) == nil
@@ -428,41 +403,8 @@ func (h *CommandHandler) HandleKeyInput(msg *TGMessage) bool {
 	if deleted {
 		h.reply(chatID, keyLooksLikeKeyReply)
 	} else {
-		h.reply(chatID, keyDeleteFailed)
-	}
-	return true
-}
-
-// consumeToken deletes the token message, stores the token and replies.
-func (h *CommandHandler) consumeToken(msg *TGMessage, token string) {
-	chatID := msg.Chat.ID
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	deleted := h.api.DeleteMessage(ctx, chatID, msg.MessageID) == nil
-	if !deleted {
 		h.log.Warn("failed to delete key message", "chat_id", chatID)
 		h.reply(chatID, keyDeleteFailed)
 	}
-	msg.Text, msg.Caption = "", "" // never let the token travel further
-	mapping, err := h.store.GetUserMapping(ctx, strconv.FormatInt(msg.From.ID, 10))
-	if err != nil || mapping == nil || mapping.ScionEmail == "" {
-		h.reply(chatID, registerHint)
-		return
-	}
-	if token == "" {
-		h.reply(chatID, "The token was not accepted")
-		return
-	}
-	st, _, cerr := h.keys.call(ctx, http.MethodPut, "/v1/person-keys/anthropic", mapping.ScionEmail, token)
-	switch {
-	case cerr != nil:
-		h.log.Warn("key broker request failed", "error", cerr)
-		h.reply(chatID, keyGenericFailed)
-	case st == http.StatusNoContent:
-		h.reply(chatID, "Claude connected")
-	case st == http.StatusBadRequest:
-		h.reply(chatID, "The token was not accepted")
-	default:
-		h.reply(chatID, keyRefusalText(st))
-	}
+	return true
 }

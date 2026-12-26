@@ -2489,7 +2489,7 @@ func (b *TelegramBrokerV2) handleIncomingMessageV2(g *configGen, tgMsg *TGMessag
 		return
 	}
 
-	// A pending /key token is consumed before anything else sees it.
+	// A message with a provider key is deleted before anything else sees it.
 	if g.commands.HandleKeyInput(tgMsg) {
 		return
 	}
