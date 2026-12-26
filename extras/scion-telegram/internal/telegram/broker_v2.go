@@ -729,6 +729,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	b.gen.commands = NewCommandHandler(b.store, b.api, b.hubClient, bot.Username, b.log)
 	b.gen.commands.onAgentCreated = b.rememberDMTarget
 	b.gen.commands.templateBrokers = config["template_brokers"]
+	b.gen.commands.newChoice.pairs = config["template_pairs"]
 	b.gen.commands.mode, b.gen.commands.leadTemplates = b.mode, b.leadTemplates
 	if b.keysURL != "" && b.keysTokenFile != "" {
 		b.gen.commands.keys = newKeyBroker(b.keysURL, b.keysTokenFile, b.keysPersonHeader)
@@ -3228,6 +3229,10 @@ func (b *TelegramBrokerV2) resolveUserMentions(ctx context.Context, store Store,
 // handleCallbackQuery handles a callback query with the callback handler of
 // configuration g.
 func (b *TelegramBrokerV2) handleCallbackQuery(ctx context.Context, g *configGen, cb *CallbackQuery) {
+	if cb != nil && strings.HasPrefix(cb.Data, newChoicePrefix) {
+		g.commands.handleNewChoice(ctx, cb)
+		return
+	}
 	resp, err := g.callbacks.HandleCallback(ctx, cb)
 	if err != nil {
 		b.log.Error("Callback handling failed", "error", err, "data", cb.Data)

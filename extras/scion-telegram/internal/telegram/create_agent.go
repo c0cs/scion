@@ -235,6 +235,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 			h.reply(chatID, newUsage)
 			return
 		}
+		explicit := template
 		defTemplate, broker = projectDefaults(os.Getenv(newAgentDefaultsEnv), projectSlug)
 		if template == "" {
 			template = defTemplate
@@ -248,19 +249,18 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 			h.reply(chatID, "Lead agents start in the lead bot.")
 			return
 		}
-		agentRole = templateRole(os.Getenv(templateRolesEnv), template)
-		if mode == modeMain && agentRole == "full" {
-			agentRole = ""
+		if explicit == "" && template == defTemplate && h.askNewModel(msg, template, projectID, projectSlug, name, task, broker, mode, leadSpec) {
+			return
 		}
-		brokerSpec := h.templateBrokers
-		if brokerSpec == "" {
-			brokerSpec = os.Getenv(templateBrokersEnv)
-		}
-		if b := templateBroker(brokerSpec, template); b != "" {
-			broker = b
-		}
+		agentRole, broker = h.templateSettings(template, broker, mode)
 	}
 
+	h.createNewAgent(ctx, chatID, creator, mapping, principal, projectID, projectSlug, name, template, task, agentRole, broker)
+}
+
+// createNewAgent checks the name and creates the agent; /new and the model
+// choice share it.
+func (h *CommandHandler) createNewAgent(ctx context.Context, chatID int64, creator AgentCreator, mapping *TelegramUserMapping, principal, projectID, projectSlug, name, template, task, agentRole, broker string) {
 	slug := api.Slugify(name)
 	if slug == "" {
 		h.reply(chatID, fmt.Sprintf("%q is not a valid agent name. Use at least one letter or number.", name))

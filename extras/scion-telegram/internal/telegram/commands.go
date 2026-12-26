@@ -91,6 +91,9 @@ type CommandHandler struct {
 	mode          string
 	leadTemplates string
 
+	// newChoice is the /new model question (plugin config key template_pairs).
+	newChoice newChoiceState
+
 	// keys is the /key subscription connector; nil when keys_url or
 	// keys_token_file is unset.
 	keys *keyBroker
