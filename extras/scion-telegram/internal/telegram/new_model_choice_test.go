@@ -259,6 +259,7 @@ func TestLeadChoice_AsksAndCreatesChosen(t *testing.T) {
 		tg.mu.Lock()
 		require.Len(t, tg.sentMessages, 1)
 		assert.Equal(t, "Which model?", tg.sentMessages[0].Text)
+		data := tg.sentMessages[0].ReplyMarkup.InlineKeyboard[0][n-1].CallbackData
 		tg.mu.Unlock()
 		pressNewChoice(t, h, tg, n, 456)
 		c := waitCreation(t, hub)
@@ -267,7 +268,8 @@ func TestLeadChoice_AsksAndCreatesChosen(t *testing.T) {
 		assert.Equal(t, "full", c.req.AgentRole)
 		assert.Equal(t, "what is up", c.req.Task)
 		assert.True(t, strings.HasPrefix(c.req.Name, "lead-"))
-		pressNewChoice(t, h, tg, n, 456) // second press
+		h.handleNewChoice(context.Background(), &CallbackQuery{ID: "cb2", From: &TGUser{ID: 456}, Data: data,
+			Message: &TGMessage{MessageID: 9, Chat: TGChat{ID: 456, Type: "private"}}}) // second press
 		noCreation(t, hub)
 	}
 }
