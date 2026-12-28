@@ -237,3 +237,91 @@ func TestNewChoice_CapDropsOldest(t *testing.T) {
 	assert.Nil(t, s.peek(first))
 	assert.LessOrEqual(t, len(s.pending), newChoiceMax)
 }
+
+const leadPairSpec = "alpha=lead-claude:claude-broker,alpha=lead-codex:codex-broker"
+
+func leadDM(text string) *TGMessage { return newDM(text) }
+
+func leadHandler(t *testing.T, spec, pairs string) (*CommandHandler, *fakeTGServerV2, *creatingHub) {
+	t.Helper()
+	h, tg, hub, _ := newCreatingHandler(t)
+	h.mode, h.leadTemplates = modeLead, spec
+	h.newChoice.pairs = pairs
+	t.Setenv(templateRolesEnv, "lead-codex=readonly")
+	return h, tg, hub
+}
+
+func TestLeadChoice_AsksAndCreatesChosen(t *testing.T) {
+	for n, want := range map[int][2]string{1: {"lead-claude", "claude-broker"}, 2: {"lead-codex", "codex-broker"}} {
+		h, tg, hub := leadHandler(t, leadPairSpec, "lead-claude=lead-codex")
+		h.HandleCommand(leadDM("/new alpha what is up"))
+		noCreation(t, hub)
+		tg.mu.Lock()
+		require.Len(t, tg.sentMessages, 1)
+		assert.Equal(t, "Which model?", tg.sentMessages[0].Text)
+		data := tg.sentMessages[0].ReplyMarkup.InlineKeyboard[0][n-1].CallbackData
+		tg.mu.Unlock()
+		pressNewChoice(t, h, tg, n, 456)
+		c := waitCreation(t, hub)
+		assert.Equal(t, want[0], c.req.Template)
+		assert.Equal(t, want[1], c.req.RuntimeBrokerID)
+		assert.Equal(t, "full", c.req.AgentRole)
+		assert.Equal(t, "what is up", c.req.Task)
+		assert.True(t, strings.HasPrefix(c.req.Name, "lead-"))
+		h.handleNewChoice(context.Background(), &CallbackQuery{ID: "cb2", From: &TGUser{ID: 456}, Data: data,
+			Message: &TGMessage{MessageID: 9, Chat: TGChat{ID: 456, Type: "private"}}}) // second press
+		noCreation(t, hub)
+	}
+}
+
+func TestLeadChoice_OtherUserCannotChoose(t *testing.T) {
+	h, tg, hub := leadHandler(t, leadPairSpec, "lead-claude=lead-codex")
+	h.HandleCommand(leadDM("/new alpha what is up"))
+	pressNewChoice(t, h, tg, 1, 999)
+	noCreation(t, hub)
+}
+
+func TestLeadChoice_TwinNotInLeadListAsksNothing(t *testing.T) {
+	h, tg, hub := leadHandler(t, "alpha=lead-claude:claude-broker", "lead-claude=lead-codex")
+	h.HandleCommand(leadDM("/new alpha what is up"))
+	c := waitCreation(t, hub)
+	assert.Equal(t, "lead-claude", c.req.Template)
+	assert.Equal(t, "claude-broker", c.req.RuntimeBrokerID)
+	assert.Equal(t, "full", c.req.AgentRole)
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	for _, m := range tg.sentMessages {
+		assert.Nil(t, m.ReplyMarkup)
+	}
+}
+
+func TestLeadChoice_ExplicitTemplateAndNoPairsAskNothing(t *testing.T) {
+	for _, tc := range []struct{ text, pairs, want string }{
+		{"/new alpha template=lead-codex go on", "lead-claude=lead-codex", "lead-codex"},
+		{"/new alpha go on", "", "lead-claude"},
+	} {
+		h, tg, hub := leadHandler(t, leadPairSpec, tc.pairs)
+		h.HandleCommand(leadDM(tc.text))
+		c := waitCreation(t, hub)
+		assert.Equal(t, tc.want, c.req.Template, tc.text)
+		assert.Equal(t, "full", c.req.AgentRole)
+		tg.mu.Lock()
+		for _, m := range tg.sentMessages {
+			assert.Nil(t, m.ReplyMarkup)
+		}
+		tg.mu.Unlock()
+	}
+}
+
+func TestLeadChoice_ForgedNonLeadSideRefused(t *testing.T) {
+	h, tg, hub := leadHandler(t, "alpha=lead-claude:claude-broker", "")
+	id := h.newChoice.add(&pendingNewChoice{chatID: 456, userID: 456, projectID: "proj-1", projectSlug: "alpha",
+		name: "lead-x", task: "x", mode: modeLead, leadSpec: "alpha=lead-claude:b,alpha=worker:b", claude: "lead-claude", codex: "worker"})
+	h.handleNewChoice(context.Background(), &CallbackQuery{ID: "cb", From: &TGUser{ID: 456}, Data: newChoicePrefix + id + ":2",
+		Message: &TGMessage{MessageID: 9, Chat: TGChat{ID: 456, Type: "private"}}})
+	noCreation(t, hub)
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	require.NotEmpty(t, tg.sentMessages)
+	assert.Contains(t, tg.sentMessages[len(tg.sentMessages)-1].Text, "not allowed")
+}

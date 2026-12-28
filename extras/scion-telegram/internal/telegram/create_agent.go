@@ -186,10 +186,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		text = fields[0] + " " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), fields[0])), fields[1]))
 	}
 
-	mode, leadSpec := h.mode, h.leadTemplates
-	if mode == "" {
-		mode, leadSpec = os.Getenv(modeEnv), os.Getenv(leadTemplatesEnv)
-	}
+	mode, leadSpec := h.modeAndLeadSpec()
 	var name, template, task, agentRole string
 	var defTemplate, broker string
 	if mode == modeLead {
@@ -229,6 +226,9 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		}
 		agentRole = "full"
 		name = fmt.Sprintf("lead-%s", strconv.FormatInt(time.Now().Unix(), 36))
+		if !picked && h.askNewModel(msg, template, projectID, projectSlug, name, task, broker, mode, leadSpec) {
+			return
+		}
 	} else {
 		name, template, task = parseNewArgs(text)
 		if name == "" {
