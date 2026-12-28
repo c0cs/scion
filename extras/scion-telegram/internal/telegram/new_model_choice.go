@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -165,6 +166,15 @@ func (h *CommandHandler) templateSettings(template, defaultBroker, mode string) 
 	return role, broker
 }
 
+// modeAndLeadSpec returns the bot mode and lead templates: the handler
+// config, else the environment.
+func (h *CommandHandler) modeAndLeadSpec() (mode, leadSpec string) {
+	if h.mode != "" {
+		return h.mode, h.leadTemplates
+	}
+	return os.Getenv(modeEnv), os.Getenv(leadTemplatesEnv)
+}
+
 // askNewModel sends the model question when template has a twin. It returns
 // true when it did, so /new must not create yet.
 func (h *CommandHandler) askNewModel(msg *TGMessage, template, projectID, projectSlug, name, task, defaultBroker, mode, leadSpec string) bool {
@@ -181,6 +191,15 @@ func (h *CommandHandler) askNewModel(msg *TGMessage, template, projectID, projec
 	}
 	if mode == modeMain && (isLeadTemplate(leadSpec, claude) || isLeadTemplate(leadSpec, codex)) {
 		return false
+	}
+	if mode == modeLead {
+		// Lead bot: ask only when both sides are lead templates of the project.
+		if _, _, ok := leadTemplateNamed(leadSpec, projectSlug, claude); !ok {
+			return false
+		}
+		if _, _, ok := leadTemplateNamed(leadSpec, projectSlug, codex); !ok {
+			return false
+		}
 	}
 	id := h.newChoice.add(&pendingNewChoice{
 		chatID: chatID, threadID: msg.MessageThreadID, userID: msg.From.ID, replyTo: msg.MessageID,
@@ -249,6 +268,21 @@ func (h *CommandHandler) handleNewChoice(ctx context.Context, cb *CallbackQuery)
 		h.reply(p.chatID, "Lead agents start in the lead bot.")
 		return
 	}
+	role, broker := "", ""
+	if p.mode == modeLead {
+		// The lead bot creates only lead templates of the project, checked
+		// against the current config, with their broker and role full.
+		curMode, curSpec := h.modeAndLeadSpec()
+		var ok bool
+		if broker, ok = "", false; curMode == modeLead {
+			_, broker, ok = leadTemplateNamed(curSpec, p.projectSlug, template)
+		}
+		if !ok {
+			h.reply(p.chatID, fmt.Sprintf("Template %q is not allowed in %s.", template, p.projectSlug))
+			return
+		}
+		role = "full"
+	}
 	if _, err := h.api.EditMessageText(ctx, chatID, msgID, "Model: "+label, "", &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{}}); err != nil {
 		h.log.Warn("Failed to edit model question", "error", err)
 	}
@@ -265,6 +299,8 @@ func (h *CommandHandler) handleNewChoice(ctx context.Context, cb *CallbackQuery)
 		h.reply(p.chatID, registerHint)
 		return
 	}
-	role, broker := h.templateSettings(template, p.defaultBroker, p.mode)
+	if p.mode != modeLead {
+		role, broker = h.templateSettings(template, p.defaultBroker, p.mode)
+	}
 	h.createNewAgent(cctx, p.chatID, creator, mapping, linkedUserPrincipal(mapping), p.projectID, p.projectSlug, p.name, template, p.task, role, broker)
 }
