@@ -94,6 +94,12 @@ type CommandHandler struct {
 	// newChoice is the /new model question (plugin config key template_pairs).
 	newChoice newChoiceState
 
+	// leadCardTemplates is the lead card switch (lead_card.go); empty falls
+	// back to the environment. tellAgent, when set, passes the outcome of a
+	// card to the asking agent.
+	leadCardTemplates string
+	tellAgent         func(projectID, agentSlug string, mapping *TelegramUserMapping, text string)
+
 	// keys is the /key subscription connector; nil when keys_url or
 	// keys_token_file is unset.
 	keys *keyBroker
