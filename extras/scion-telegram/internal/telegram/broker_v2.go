@@ -728,6 +728,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	// Create component handlers.
 	b.gen.commands = NewCommandHandler(b.store, b.api, b.hubClient, bot.Username, b.log)
 	b.gen.commands.onAgentCreated = b.rememberDMTarget
+	b.gen.commands.tellAgent = b.tellAgentFromBot
 	b.gen.commands.templateBrokers = config["template_brokers"]
 	b.gen.commands.newChoice.pairs = config["template_pairs"]
 	b.gen.commands.mode, b.gen.commands.leadTemplates = b.mode, b.leadTemplates
@@ -1144,6 +1145,12 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	// Lead and main bots share a project: a lead agent's notifications go
 	// to the lead bot only.
 	if b.notifyOtherBot(ctx, store, hubClient, msg, projectID, agentSlug) {
+		return nil
+	}
+
+	// A personal assistant's "LEAD <project>" request becomes a card for its
+	// human; only the human's press starts a lead agent.
+	if b.tryLeadCard(ctx, g, store, hubClient, msg, projectID, agentSlug) {
 		return nil
 	}
 
@@ -3229,6 +3236,10 @@ func (b *TelegramBrokerV2) resolveUserMentions(ctx context.Context, store Store,
 // handleCallbackQuery handles a callback query with the callback handler of
 // configuration g.
 func (b *TelegramBrokerV2) handleCallbackQuery(ctx context.Context, g *configGen, cb *CallbackQuery) {
+	if cb != nil && strings.HasPrefix(cb.Data, leadCardPrefix) {
+		g.commands.handleLeadCard(ctx, cb)
+		return
+	}
 	if cb != nil && strings.HasPrefix(cb.Data, newChoicePrefix) {
 		g.commands.handleNewChoice(ctx, cb)
 		return

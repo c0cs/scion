@@ -74,6 +74,11 @@ type pendingNewChoice struct {
 	leadSpec      string
 	claude, codex string
 	replyTo       int64
+
+	// card marks a lead card (lead_card.go): the asking agent, the project the
+	// agent lives in, and the human's principal at the time of the card.
+	card                        bool
+	askerSlug, askerProject, pr string
 }
 
 // newChoiceState holds the pairs config and the pending requests. The zero
@@ -238,7 +243,7 @@ func (h *CommandHandler) handleNewChoice(ctx context.Context, cb *CallbackQuery)
 	}
 	chatID, msgID := cb.Message.Chat.ID, cb.Message.MessageID
 	p := h.newChoice.peek(parts[0])
-	if p == nil || (parts[1] != "1" && parts[1] != "2") {
+	if p == nil || p.card || (parts[1] != "1" && parts[1] != "2") {
 		// Do not edit the message: a fast second press must not overwrite
 		// the "Model: ..." text of the first.
 		answer(newChoiceExpiry, false)
