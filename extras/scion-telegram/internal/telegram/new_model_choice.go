@@ -77,8 +77,8 @@ type pendingNewChoice struct {
 
 	// card marks a lead card (lead_card.go): the asking agent, the project the
 	// agent lives in, and the human's principal at the time of the card.
-	card                        bool
-	askerSlug, askerProject, pr string
+	card                                    bool
+	askerSlug, askerProject, askerLabel, pr string
 }
 
 // newChoiceState holds the pairs config and the pending requests. The zero
